@@ -10,7 +10,6 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
@@ -25,14 +24,18 @@ import androidx.core.content.ContextCompat
 import java.util.UUID
 import java.util.ArrayDeque
 
+internal const val QCY_BUTTON_MAPPING_PREF_PREFIX = "button_mapping_"
+
 /** Bluetooth LE transport for the QCY H3 family (JieLi RCSP). */
 internal class QcyBleController(
     private val context: Context,
-    private val onState: (State) -> Unit
+    private val onState: (State) -> Unit,
+    private val onButtonMappingResult: (eventId: Int, action: Int, success: Boolean) -> Unit = { _, _, _ -> }
 ) {
     data class State(
         val searching: Boolean = false,
         val connected: Boolean = false,
+        val audioConnected: Boolean = false,
         val message: String = "Pronto para conectar",
         val battery: Int? = null,
         val charging: Boolean = false,
@@ -40,77 +43,224 @@ internal class QcyBleController(
         val ancScene: Int = 3,
         val ancStrength: Int = 2,
         val deviceName: String = "QCY H3",
-        val gameMode: Boolean? = null
+        val gameMode: Boolean? = null,
+        val buttonMappings: Map<Int, Int> = emptyMap()
     )
 
     private var state = State()
     private var scanner: BluetoothLeScanner? = null
+    private var systemGattDevice: BluetoothDevice? = null
+    private var fallbackScanDevice: BluetoothDevice? = null
+    private var fallbackScanName: String? = null
     private var expectedClassicAddress: String? = null
+    @Volatile private var qcyAdvertisementsSeen = 0
+    @Volatile private var qcyNameCandidatesSeen = 0
+    @Volatile private var nonConnectableQcyCandidatesSeen = 0
+    @Volatile private var bleAdvertisementsSeen = 0
+    @Volatile private var bleAdvertisementSummary = ""
+    @Volatile private var lastGattFailure: String? = null
     private var gatt: BluetoothGatt? = null
     private var connecting = false
     private var directConnectionFallback = false
     private var monitoringConnections = false
+    private val audioProfiles = mutableMapOf<Int, BluetoothProfile>()
     private var reconnectAttempts = 0
+    private var triedSavedBleAddress = false
+    private var autoReconnectPending = false
+    @Volatile private var relaxedAdvertAddressMatch = false
+    @Volatile private var advertAddressMismatchCount = 0
+    private var pendingNoiseMode: Triple<Int, Int, Int>? = null
+    private var pendingGameMode: Boolean? = null
+    private var pendingDeviceName: String? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
     private var seq = 1
     private val writeQueue = ArrayDeque<ByteArray>()
+    private val buttonMappingFrames = java.util.IdentityHashMap<ByteArray, Pair<Int, Int>>()
     private var writing = false
     private var pendingWrite: ByteArray? = null
+    private var pendingButtonMappingResult: Pair<Int, Int>? = null
+    private val pendingButtonMappingVerification = mutableMapOf<Int, Int>()
+    private val buttonMappingAttemptIds = mutableMapOf<Int, Int>()
+    private var nextButtonMappingAttemptId = 1
     private var writeRetryCount = 0
     private val handler = Handler(Looper.getMainLooper())
-    private val scanTimeout = Runnable { stopScan("Canal BLE do QCY H3 não localizado. Feche o app QCY se estiver aberto e tente novamente.") }
+    private val refreshDeviceState = object : Runnable {
+        override fun run() {
+            if (!state.connected) return
+            requestItem(0x17)
+            requestBattery()
+            requestGameMode()
+            handler.postDelayed(this, DEVICE_STATE_REFRESH_INTERVAL_MS)
+        }
+    }
+    private val fallbackCandidateRunnable = Runnable {
+        val device = fallbackScanDevice ?: return@Runnable
+        connectScannedDevice(device, fallbackScanName.orEmpty(), null)
+    }
+    private val scanTimeout = Runnable {
+        fallbackScanDevice?.let { device ->
+            connectScannedDevice(device, fallbackScanName.orEmpty(), null)
+            return@Runnable
+        }
+        if (advertAddressMismatchCount > 0 && !relaxedAdvertAddressMatch) {
+            relaxedAdvertAddressMatch = true
+            advertAddressMismatchCount = 0
+            autoReconnectPending = true
+            stopScan(null)
+            update(state.copy(searching = true, connected = false, message = "QCY encontrado; tentando endereço BLE alternativo…"))
+            scheduleReconnect()
+            return@Runnable
+        }
+        if (state.audioConnected || isQcyAudioConnected() || hasPairedQcyDevice()) {
+            autoReconnectPending = true
+            stopScan(null)
+            update(state.copy(searching = true, connected = false, message = "Aguardando o canal BLE ficar livre; nova tentativa automática em breve…"))
+            scheduleReconnect()
+        } else {
+            autoReconnectPending = false
+            val bleInfo = bleAdvertisementSummary.takeIf { it.isNotBlank() } ?: "nenhum anúncio BLE recebido pelo Android"
+            val connectableInfo = if (nonConnectableQcyCandidatesSeen > 0) "; anúncios identificados como não conectáveis: $nonConnectableQcyCandidatesSeen" else ""
+            stopScan("Canal BLE do QCY H3 não localizado. $bleInfo$connectableInfo. Feche o app QCY se estiver aberto e tente novamente.")
+        }
+    }
     private val gattSetupTimeout = Runnable {
         if (connecting && !state.connected) {
             if (directConnectionFallback) fallbackToScan()
             else {
+                autoReconnectPending = true
                 closeGatt()
-                update(state.copy(searching = false, connected = false, message = "O canal BLE do QCY H3 não respondeu"))
+                update(state.copy(searching = true, connected = false, message = "Reconectando os controles do QCY H3…"))
                 scheduleReconnect()
             }
         }
     }
     private val reconnectRunnable = Runnable {
-        if (state.connected || connecting || state.searching || reconnectAttempts >= 5) return@Runnable
-        val audioConnected = try {
-            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
-            adapter?.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
-        } catch (_: SecurityException) { false }
-        if (audioConnected) {
-            reconnectAttempts++
-            connectKnownOrScan()
-        }
+        if (state.connected || connecting || (state.searching && !autoReconnectPending)) return@Runnable
+        reconnectAttempts++
+        connectKnownOrScanInternal()
     }
 
     private fun scheduleReconnect() {
-        if (reconnectAttempts >= 5) return
         handler.removeCallbacks(reconnectRunnable)
-        handler.postDelayed(reconnectRunnable, 1_500)
+        if (reconnectAttempts >= 3) {
+            autoReconnectPending = false
+            closeGatt()
+            val detail = lastGattFailure?.let { " Última falha: $it." }.orEmpty()
+            stopScan("O canal BLE do QCY H3 não conectou após 3 tentativas.$detail Toque em Conectar para tentar novamente.")
+            return
+        }
+        // Another client (for example the Windows companion) may temporarily own
+        // the headset's single BLE link. Keep retrying while its audio link is up;
+        // once the other client releases GATT, this Android client takes over.
+        val exponent = (reconnectAttempts - 1).coerceIn(0, 4)
+        val delayMs = (1_500L * (1L shl exponent)).coerceAtMost(20_000L)
+        handler.postDelayed(reconnectRunnable, delayMs)
+    }
+
+    private fun isQcyAudioConnected(): Boolean {
+        if (audioProfiles.isNotEmpty()) return audioProfiles.values.any { profile ->
+            try { profile.connectedDevices.any(::isKnownQcy) } catch (_: SecurityException) { false }
+        }
+        return try {
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+            adapter?.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+        } catch (_: SecurityException) { false }
+    }
+
+    private fun isKnownQcy(device: BluetoothDevice): Boolean {
+        val prefs = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
+        val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
+        return device.address == prefs.getString("qcy_device_address", null) ||
+            device.address == prefs.getString("qcy_classic_address", null) ||
+            name.contains("qcy", true) || name.contains("h3", true)
+    }
+
+    private fun hasConfiguredDevice(): Boolean {
+        val prefs = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("qcy_user_forgotten", false)) return false
+        return prefs.getBoolean("qcy_setup_complete", false) ||
+            !prefs.getString("qcy_device_address", null).isNullOrBlank() ||
+            !prefs.getString("qcy_classic_address", null).isNullOrBlank()
+    }
+
+    private fun hasPairedQcyDevice(): Boolean = try {
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+        val savedClassic = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
+            .getString("qcy_classic_address", null)
+        manager?.adapter?.bondedDevices?.any { device ->
+            val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
+            device.address.equals(savedClassic, true) || name.contains("qcy", true) || name.contains("h3", true)
+        } == true
+    } catch (_: SecurityException) { false }
+
+    private fun onKnownAudioConnected(device: BluetoothDevice) {
+        if (!isKnownQcy(device) || !hasConfiguredDevice()) return
+        val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
+        val shouldStartControlConnection = !state.connected && !connecting && !state.searching
+        update(state.copy(
+            audioConnected = true,
+            searching = state.searching || !state.connected,
+            deviceName = name.ifBlank { state.deviceName },
+            message = if (state.connected) state.message else "Áudio conectado • procurando canal BLE de comandos…"
+        ))
+        if (shouldStartControlConnection) connectKnownOrScan()
+    }
+
+    private val audioProfileListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            audioProfiles[profile] = proxy
+            proxy.connectedDevices.firstOrNull(::isKnownQcy)?.let(::onKnownAudioConnected)
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            audioProfiles.remove(profile)
+            val stillConnected = isQcyAudioConnected()
+            update(state.copy(audioConnected = stillConnected))
+        }
     }
 
     private fun update(next: State) { state = next; handler.post { onState(next) } }
 
     private val connectionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != BluetoothDevice.ACTION_ACL_CONNECTED || state.connected || connecting) return
+            val action = intent?.action ?: return
+            if (action != BluetoothDevice.ACTION_ACL_CONNECTED && action != BluetoothDevice.ACTION_ACL_DISCONNECTED) return
             val device = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 else @Suppress("DEPRECATION") (intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) as? BluetoothDevice)
-            if (device == null) { scan(); return }
-            val savedAddress = context?.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)?.getString("qcy_device_address", null)
-            val deviceName = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
-            val isKnownQcy = device.address == savedAddress || deviceName.contains("qcy", true) || deviceName.contains("h3", true)
-            if (!isKnownQcy) { scan(); return }
-            connectKnownOrScan()
+            if (device == null) return
+            if (!isKnownQcy(device)) return
+            if (action == BluetoothDevice.ACTION_ACL_DISCONNECTED) {
+                update(state.copy(audioConnected = false, message = if (state.connected) state.message else "Fone desconectado"))
+                return
+            }
+            onKnownAudioConnected(device)
         }
     }
 
     private fun ensureConnectionMonitor() {
         if (monitoringConnections) return
         if (Build.VERSION.SDK_INT >= 31 && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) return
-        val filter = IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED)
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
         try {
             // Register after the runtime Bluetooth permission is granted as well as on service startup.
             ContextCompat.registerReceiver(context, connectionReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
             monitoringConnections = true
+        } catch (_: SecurityException) { }
+        try {
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+            adapter?.getProfileProxy(context, audioProfileListener, BluetoothProfile.A2DP)
+            adapter?.getProfileProxy(context, audioProfileListener, BluetoothProfile.HEADSET)
+            val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+            bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT)
+                ?.firstOrNull(::isKnownQcy)
+                ?.let { device ->
+                    systemGattDevice = device
+                    val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
+                    update(state.copy(audioConnected = true, deviceName = name.ifBlank { state.deviceName }))
+                }
         } catch (_: SecurityException) { }
     }
 
@@ -118,26 +268,106 @@ internal class QcyBleController(
         if (Build.VERSION.SDK_INT >= 31 && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
             update(state.copy(message = "Permissão de conexão Bluetooth necessária")); return
         }
+        if (!hasConfiguredDevice()) {
+            update(State(deviceName = "QCY H3", message = "Aguardando a seleção de um QCY H3")); return
+        }
         ensureConnectionMonitor()
         connectKnownOrScan()
     }
 
     /** Try the already paired/active H3 first; its A2DP address may differ from its BLE address. */
     fun connectKnownOrScan() {
+        if (!hasConfiguredDevice()) {
+            update(State(deviceName = "QCY H3", message = "Selecione um QCY H3 para conectar")); return
+        }
+        if (!autoReconnectPending) {
+            reconnectAttempts = 0
+            triedSavedBleAddress = false
+            qcyAdvertisementsSeen = 0
+            qcyNameCandidatesSeen = 0
+            lastGattFailure = null
+        }
+        connectKnownOrScanInternal()
+    }
+
+    /** Select one of the user's paired QCY devices and forget the previous BLE endpoint. */
+    fun selectDevice(address: String) {
+        if (address.isBlank()) return
+        if (Build.VERSION.SDK_INT >= 31 && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
+            update(state.copy(message = "Permissão de conexão Bluetooth necessária")); return
+        }
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+        val selected = try { adapter?.bondedDevices?.firstOrNull { it.address.equals(address, true) } } catch (_: SecurityException) { null }
+        if (selected == null) {
+            update(state.copy(message = "Aparelho QCY pareado não encontrado")); return
+        }
+        val name = try { selected.name.orEmpty() } catch (_: SecurityException) { "" }
+        context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).edit()
+            .putString("qcy_classic_address", selected.address)
+            .putBoolean("qcy_setup_complete", true)
+            .putBoolean("qcy_user_forgotten", false)
+            .remove("qcy_device_address")
+            .apply()
+        autoReconnectPending = false
+        triedSavedBleAddress = false
+        systemGattDevice = null
+        stopScan(null)
+        closeGatt()
+        connecting = false
+        update(State(searching = true, deviceName = name.ifBlank { "QCY" }, message = "Conectando ao aparelho selecionado…"))
+        connectKnownOrScanInternal()
+    }
+
+    fun forgetDevice() {
+        val prefs = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            prefs.all.keys.filter { it.startsWith("qcy_") || it.startsWith(QCY_BUTTON_MAPPING_PREF_PREFIX) || it == "popup_display_name" }
+                .forEach(::remove)
+            putBoolean("qcy_user_forgotten", true)
+            putBoolean("qcy_setup_complete", false)
+            putBoolean("auto_game_mode", false)
+        }.apply()
+        handler.removeCallbacks(reconnectRunnable)
+        handler.removeCallbacks(gattSetupTimeout)
+        handler.removeCallbacks(scanTimeout)
+        autoReconnectPending = false
+        triedSavedBleAddress = false
+        systemGattDevice = null
+        stopScan(null)
+        closeGatt()
+        update(State(deviceName = "QCY H3", message = "O QCY H3 foi esquecido no SonicFlow"))
+    }
+
+    private fun connectKnownOrScanInternal() {
+        if (!hasConfiguredDevice()) {
+            update(State(deviceName = "QCY H3", message = "Selecione um QCY H3 para conectar")); return
+        }
         if (Build.VERSION.SDK_INT >= 31 && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
             update(state.copy(message = "Permissão de conexão Bluetooth necessária")); return
         }
         ensureConnectionMonitor()
         try {
             val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
-            val profileConnected = adapter?.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
             val prefs = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
             val savedAddress = prefs.getString("qcy_device_address", null)
+            systemGattDevice?.let { device ->
+                systemGattDevice = null
+                stopScan(null)
+                closeGatt()
+                connecting = true
+                directConnectionFallback = true
+                val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
+                update(state.copy(searching = true, audioConnected = true, deviceName = name.ifBlank { state.deviceName }, message = "Abrindo canal BLE já conectado pelo Android…"))
+                connect(device, tryBleFallback = true)
+                return
+            }
             // App updates keep the paired device and the BLE address in Android's bond store.
             // Reuse the remembered LE endpoint first; this avoids requiring a fresh pairing.
-            if (!profileConnected && !savedAddress.isNullOrBlank()) {
+            val classicAddress = prefs.getString("qcy_classic_address", null)
+            if (!savedAddress.isNullOrBlank() && !savedAddress.equals(classicAddress, ignoreCase = true) && !triedSavedBleAddress) {
                 val savedBleDevice = try { adapter?.getRemoteDevice(savedAddress) } catch (_: IllegalArgumentException) { null }
                 if (savedBleDevice != null) {
+                    triedSavedBleAddress = true
                     stopScan(null)
                     closeGatt()
                     connecting = true
@@ -147,19 +377,30 @@ internal class QcyBleController(
                     return
                 }
             }
-            val candidate = adapter?.bondedDevices?.firstOrNull {
-                val name = try { it.name.orEmpty() } catch (_: SecurityException) { "" }
-                (it.address == savedAddress || name.contains("qcy", true) || name.contains("h3", true)) &&
-                    (name.contains("qcy", true) || name.contains("h3", true) || it.address == savedAddress)
-            }
-            if (profileConnected && candidate != null) {
+            // The system can already know the headset through A2DP even when its BLE
+            // advertisement has no public QCY name/company block. Try the paired H3
+            // address directly before relying on a scan to rediscover it.
+            val pairedQcy = try {
+                val bonded = adapter?.bondedDevices.orEmpty()
+                bonded.firstOrNull { !classicAddress.isNullOrBlank() && it.address.equals(classicAddress, true) }
+                    ?: bonded.firstOrNull { device ->
+                        val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
+                        name.contains("qcy", true) || name.contains("h3", true)
+                    }
+            } catch (_: SecurityException) { null }
+            if (pairedQcy != null) {
                 stopScan(null)
                 closeGatt()
                 connecting = true
                 directConnectionFallback = true
-                val name = try { candidate.name.orEmpty() } catch (_: SecurityException) { "" }
-                update(state.copy(searching = true, deviceName = name.ifBlank { state.deviceName }, message = "Conectando ao fone pareado…"))
-                connect(candidate, tryBleFallback = true)
+                val name = try { pairedQcy.name.orEmpty() } catch (_: SecurityException) { "" }
+                update(state.copy(
+                    searching = true,
+                    audioConnected = state.audioConnected || isQcyAudioConnected(),
+                    deviceName = name.ifBlank { state.deviceName },
+                    message = "Fone QCY pareado • abrindo canal BLE diretamente…"
+                ))
+                connect(pairedQcy, tryBleFallback = true)
                 return
             }
         } catch (_: SecurityException) { }
@@ -183,18 +424,34 @@ internal class QcyBleController(
         val activeScanner = scanner
         if (activeScanner == null) { update(state.copy(message = "Bluetooth indisponível")); return }
         expectedClassicAddress = try {
+            val prefs = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
+            val savedClassicAddress = prefs.getString("qcy_classic_address", null)
             val paired = adapter?.bondedDevices?.firstOrNull { device ->
                 val name = try { device.name.orEmpty() } catch (_: SecurityException) { "" }
                 name.contains("qcy", true) || name.contains("h3", true)
             }
-            paired?.address ?: context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).getString("qcy_classic_address", null)
+            savedClassicAddress?.takeIf { it.isNotBlank() } ?: paired?.address
         } catch (_: SecurityException) { null }
         closeGatt()
+        fallbackScanDevice = null
+        fallbackScanName = null
+        qcyAdvertisementsSeen = 0
+        qcyNameCandidatesSeen = 0
+        nonConnectableQcyCandidatesSeen = 0
+        bleAdvertisementsSeen = 0
+        bleAdvertisementSummary = ""
+        handler.removeCallbacks(fallbackCandidateRunnable)
         update(state.copy(searching = true, connected = false, message = "Procurando QCY H3…"))
         try {
-            val filter = ScanFilter.Builder().setManufacturerData(0x521C, byteArrayOf(), byteArrayOf()).build()
-            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-            activeScanner.startScan(listOf(filter), settings, scanCallback)
+            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setLegacy(false)
+                    setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+                }
+            }.build()
+            // Keep a broad Android scan: validate the OpenQCY/QCY manufacturer company ID
+            // (0x521C) in the callback so firmware/Android filter quirks cannot hide the H3.
+            activeScanner.startScan(null, settings, scanCallback)
             handler.removeCallbacks(scanTimeout)
             handler.postDelayed(scanTimeout, 12_000)
         } catch (_: SecurityException) { update(state.copy(searching = false, message = "Sem permissão para buscar dispositivos Bluetooth")) }
@@ -203,24 +460,56 @@ internal class QcyBleController(
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             if (connecting || state.connected) return
-            val advert = parseQcyAdvert(result.scanRecord?.getManufacturerSpecificData(0x521C) ?: return) ?: return
-            if (advert.vendorId !in setOf(0x4173, 0x4178, 0x4175)) return
-            if (expectedClassicAddress != null && !advert.matches(expectedClassicAddress!!)) return
-            val battery = advert.left
-            val charging = advert.charging
-            try {
-                context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).edit()
-                    .putString("qcy_device_address", result.device.address)
-                    .putString("qcy_classic_address", advert.classicAddress)
-                    .apply()
-            } catch (_: SecurityException) { }
-            stopScan(null)
-            connecting = true
-            update(state.copy(
-                searching = true, connected = false, message = "QCY H3 encontrado • conectando…",
-                battery = battery ?: state.battery, charging = if (battery != null) charging else state.charging
-            ))
-            connect(result.device)
+            val scanRecord = result.scanRecord
+            bleAdvertisementsSeen++
+            val manufacturerIds = scanRecord?.manufacturerSpecificData?.let { data ->
+                (0 until data.size()).map { "0x${data.keyAt(it).toString(16).uppercase()}" }
+            }.orEmpty()
+            val rawName = try { result.device.name.orEmpty() } catch (_: SecurityException) { "" }
+            val recordName = scanRecord?.deviceName.orEmpty()
+            bleAdvertisementSummary = buildString {
+                append("BLE recebidos: $bleAdvertisementsSeen")
+                val names = listOf(rawName, recordName).filter { it.isNotBlank() }.distinct().take(3)
+                if (names.isNotEmpty()) append("; nomes: ${names.joinToString()}")
+                if (manufacturerIds.isNotEmpty()) append("; fabricantes: ${manufacturerIds.distinct().joinToString()}")
+                append("; último endereço: ${result.device.address}")
+            }
+            val advert = scanRecord?.getManufacturerSpecificData(0x521C)?.let(::parseQcyAdvert)
+            // OpenQCY identifies QCY advertisements by manufacturer company ID 0x521C.
+            // Vendor/product IDs vary by model and must not block discovery of the H3.
+            val validQcyAdvert = advert != null
+            if (validQcyAdvert) qcyAdvertisementsSeen++
+            val savedAddress = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).getString("qcy_device_address", null)
+            val isSavedDevice = result.device.address.equals(savedAddress, ignoreCase = true)
+            val isExpectedAddress = !expectedClassicAddress.isNullOrBlank() &&
+                result.device.address.equals(expectedClassicAddress, ignoreCase = true)
+            val deviceName = rawName
+            val advertisedName = deviceName.ifBlank { scanRecord?.deviceName.orEmpty() }
+            val isQcyName = advertisedName.contains("qcy", true) || advertisedName.contains("h3", true)
+            if (isSavedDevice || isExpectedAddress || isQcyName) qcyNameCandidatesSeen++
+            if (!isSavedDevice && !isExpectedAddress && !isQcyName && !validQcyAdvert) return
+            if (!result.isConnectable) {
+                nonConnectableQcyCandidatesSeen++
+                return
+            }
+            if (validQcyAdvert && !relaxedAdvertAddressMatch && expectedClassicAddress != null && !advert!!.matches(expectedClassicAddress!!) ) {
+                advertAddressMismatchCount++
+                return
+            }
+            if (!validQcyAdvert) {
+                if (isExpectedAddress || isSavedDevice) {
+                    connectScannedDevice(result.device, advertisedName, null)
+                    return
+                }
+                if (fallbackScanDevice == null || isSavedDevice) {
+                    fallbackScanDevice = result.device
+                    fallbackScanName = advertisedName
+                    handler.removeCallbacks(fallbackCandidateRunnable)
+                    handler.postDelayed(fallbackCandidateRunnable, 5_000L)
+                }
+                return
+            }
+            connectScannedDevice(result.device, advertisedName, advert)
         }
 
         override fun onBatchScanResults(results: MutableList<ScanResult>) {
@@ -232,8 +521,31 @@ internal class QcyBleController(
         }
     }
 
+    private fun connectScannedDevice(device: BluetoothDevice, advertisedName: String, advert: QcyAdvert?) {
+            val battery = advert?.left
+            val charging = advert?.charging ?: false
+            try {
+                if (advert != null) context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).edit().apply {
+                    putString("qcy_device_address", device.address)
+                    putString("qcy_classic_address", advert.classicAddress)
+                    putBoolean("qcy_setup_complete", true)
+                    putBoolean("qcy_user_forgotten", false)
+                }.apply()
+            } catch (_: SecurityException) { }
+            stopScan(null)
+            connecting = true
+            update(state.copy(
+                searching = true, connected = false, deviceName = advertisedName.ifBlank { "QCY H3" }, message = "QCY H3 encontrado • conectando…",
+                battery = battery ?: state.battery, charging = if (battery != null) charging else state.charging
+            ))
+            connect(device)
+    }
+
     private fun stopScan(message: String?) {
         handler.removeCallbacks(scanTimeout)
+        handler.removeCallbacks(fallbackCandidateRunnable)
+        fallbackScanDevice = null
+        fallbackScanName = null
         try { scanner?.stopScan(scanCallback) } catch (_: SecurityException) { }
         scanner = null
         if (message != null) update(state.copy(searching = false, message = message))
@@ -249,7 +561,7 @@ internal class QcyBleController(
             gatt = if (Build.VERSION.SDK_INT >= 23) device.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
             else device.connectGatt(context, autoConnect, gattCallback)
             handler.removeCallbacks(gattSetupTimeout)
-            handler.postDelayed(gattSetupTimeout, 15_000)
+            handler.postDelayed(gattSetupTimeout, if (directConnectionFallback) 7_000L else 15_000L)
             if (gatt == null) {
                 connecting = false
                 if (tryBleFallback) fallbackToScan() else update(state.copy(message = "Não foi possível conectar ao QCY H3"))
@@ -261,41 +573,76 @@ internal class QcyBleController(
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (g !== gatt) { try { g.close() } catch (_: SecurityException) { }; return }
             if (status != BluetoothGatt.GATT_SUCCESS) {
+                lastGattFailure = "conexão recusada, status $status"
                 if (directConnectionFallback) { fallbackToScan(); return }
                 connecting = false
-                update(state.copy(searching = false, connected = false, message = "Desconectado"))
+                autoReconnectPending = true
+                update(state.copy(searching = true, connected = false, message = "O Android encontrou o fone, mas o GATT falhou (status $status). Tentando novamente…"))
                 closeGatt(); scheduleReconnect(); return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                update(state.copy(searching = true, message = "Conectado • preparando controles…"))
+                update(state.copy(searching = true, message = "Canal Bluetooth LE conectado • descobrindo serviços…"))
                 try {
-                    if (!g.requestMtu(512) && !g.discoverServices()) update(state.copy(message = "Não foi possível abrir os serviços Bluetooth do fone"))
+                    if (!g.discoverServices()) {
+                        lastGattFailure = "discoverServices() foi recusado pelo Android"
+                        if (directConnectionFallback) fallbackToScan()
+                        else {
+                            update(state.copy(searching = false, message = "O Android não iniciou a descoberta dos serviços BLE do fone"))
+                            closeGatt()
+                            scheduleReconnect()
+                        }
+                    }
                 } catch (_: SecurityException) { update(state.copy(message = "Permissão Bluetooth necessária")) }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connecting = false
                 if (directConnectionFallback) fallbackToScan()
-                else { update(state.copy(searching = false, connected = false, message = "QCY H3 desconectado")); closeGatt(); scheduleReconnect() }
+                else {
+                    autoReconnectPending = true
+                    update(state.copy(searching = true, connected = false, message = "Reconectando os controles do QCY H3…"))
+                    closeGatt()
+                    scheduleReconnect()
+                }
             }
-        }
-
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            if (g !== gatt) return
-            try {
-                if (!g.discoverServices()) update(state.copy(message = "Não foi possível abrir os serviços Bluetooth do fone"))
-            } catch (_: SecurityException) { update(state.copy(message = "Permissão Bluetooth necessária")) }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             if (g !== gatt) return
-            if (status != BluetoothGatt.GATT_SUCCESS) { if (directConnectionFallback) fallbackToScan() else { update(state.copy(searching = false, message = "Não foi possível abrir o canal do QCY H3")); closeGatt(); scheduleReconnect() }; return }
-            val service = g.getService(SERVICE) ?: run { if (directConnectionFallback) fallbackToScan() else { update(state.copy(searching = false, message = "Protocolo do dispositivo não reconhecido")); closeGatt(); scheduleReconnect() }; return }
-            writeCharacteristic = service.getCharacteristic(WRITE) ?: run { if (directConnectionFallback) fallbackToScan() else { update(state.copy(searching = false, message = "Canal de comandos QCY ausente")); closeGatt(); scheduleReconnect() }; return }
-            val notify = service.getCharacteristic(NOTIFY)
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                lastGattFailure = "descoberta de serviços, status $status"
+                if (directConnectionFallback) fallbackToScan() else {
+                    update(state.copy(searching = false, message = "A conexão GATT abriu, mas a descoberta de serviços falhou (status $status)"))
+                    closeGatt(); scheduleReconnect()
+                }
+                return
+            }
+            // OpenQCY documents A001/1001 as the primary command service. Select a
+            // service only when it actually contains a writable command characteristic;
+            // some devices also expose A002 and it must not shadow A001.
+            val serviceAndCharacteristic = listOf(SERVICE, LEGACY_SERVICE).firstNotNullOfOrNull { serviceUuid ->
+                val candidate = g.getService(serviceUuid) ?: return@firstNotNullOfOrNull null
+                val characteristic = listOf(WRITE, LEGACY_WRITE).firstNotNullOfOrNull { uuid ->
+                    candidate.getCharacteristic(uuid)?.takeIf { ch ->
+                        ch.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                    }
+                }
+                characteristic?.let { candidate to it }
+            }
+            val service = serviceAndCharacteristic?.first ?: run {
+                    val found = g.services.joinToString { it.uuid.toString() }.ifBlank { "nenhum serviço" }
+                    lastGattFailure = "serviço/característica de comandos A001/1001 ou A002/0001 ausente; serviços recebidos: $found"
+                    if (directConnectionFallback) fallbackToScan() else {
+                        update(state.copy(searching = false, message = "GATT conectou, mas não encontrou um canal de comandos A001/1001 ou A002/0001 ($found)"))
+                        closeGatt(); scheduleReconnect()
+                    }
+                    return
+                }
+            val commandCharacteristic = serviceAndCharacteristic.second
+            writeCharacteristic = commandCharacteristic
+            val notify = service.getCharacteristic(NOTIFY) ?: service.getCharacteristic(LEGACY_NOTIFY)
             if (notify == null) { ready(); return }
             try {
                 if (!g.setCharacteristicNotification(notify, true)) {
-                    if (directConnectionFallback) fallbackToScan()
-                    else update(state.copy(searching = false, message = "Não foi possível ativar as notificações BLE do fone"))
+                    ready()
                     return
                 }
                 val descriptor = notify.getDescriptor(CCCD)
@@ -310,17 +657,14 @@ internal class QcyBleController(
                     g.writeDescriptor(descriptor)
                 }
                 if (!started) {
-                    if (directConnectionFallback) fallbackToScan()
-                    else update(state.copy(searching = false, message = "O fone recusou a ativação das notificações BLE"))
+                    ready()
                 }
             } catch (_: SecurityException) { update(state.copy(message = "Permissão Bluetooth necessária")) }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (g !== gatt) return
-            if (status == BluetoothGatt.GATT_SUCCESS) ready()
-            else if (directConnectionFallback) fallbackToScan()
-            else { update(state.copy(searching = false, message = "Não foi possível ativar as respostas do fone")); closeGatt(); scheduleReconnect() }
+            ready()
         }
 
         @Suppress("DEPRECATION")
@@ -339,6 +683,7 @@ internal class QcyBleController(
             if (g !== gatt) return
             writing = false
             if (status == BluetoothGatt.GATT_SUCCESS) {
+                pendingButtonMappingResult = null
                 pendingWrite = null
                 writeRetryCount = 0
                 writeNext()
@@ -346,6 +691,8 @@ internal class QcyBleController(
                 writeRetryCount++
                 if (writeRetryCount <= 3) handler.postDelayed({ writeNext() }, 180)
                 else {
+                    pendingButtonMappingResult?.let { finishButtonMapping(it.first, it.second, false) }
+                    pendingButtonMappingResult = null
                     pendingWrite = null
                     writeRetryCount = 0
                     update(state.copy(message = "O QCY H3 recusou um comando Bluetooth"))
@@ -359,28 +706,133 @@ internal class QcyBleController(
         handler.removeCallbacks(gattSetupTimeout)
         handler.removeCallbacks(reconnectRunnable)
         reconnectAttempts = 0
+        lastGattFailure = null
+        autoReconnectPending = false
+        relaxedAdvertAddressMatch = false
+        advertAddressMismatchCount = 0
         directConnectionFallback = false
         connecting = false
         update(state.copy(searching = false, connected = true, message = "Bluetooth conectado ao QCY H3"))
         requestItem(0x17)
         requestBattery()
         requestGameMode()
+        requestButtonMappings()
+        applySavedButtonMappings()
+        pendingDeviceName?.let { name ->
+            pendingDeviceName = null
+            handler.postDelayed({ sendDeviceName(name) }, 300)
+        }
+        handler.removeCallbacks(refreshDeviceState)
+        handler.postDelayed(refreshDeviceState, DEVICE_STATE_REFRESH_INTERVAL_MS)
+        pendingNoiseMode?.let { (mode, scene, strength) ->
+            pendingNoiseMode = null
+            handler.post { setNoiseMode(mode, scene, strength) }
+        }
+        pendingGameMode?.let { enabled ->
+            pendingGameMode = null
+            handler.postDelayed({ setGameMode(enabled) }, 250)
+        }
     }
 
     fun setNoiseMode(mode: Int, scene: Int = 0, strength: Int = 0) {
-        if (!state.connected) { update(state.copy(message = "Conecte o QCY H3 para alterar o ANC")); return }
+        if (!state.connected) {
+            if (autoReconnectPending || state.searching || state.audioConnected) {
+                pendingNoiseMode = Triple(mode, scene, strength)
+                val startConnection = !state.searching && !connecting
+                update(state.copy(searching = state.searching || startConnection, message = "Comando ANC aguardando conexão BLE…"))
+                if (startConnection) {
+                    autoReconnectPending = false
+                    connectKnownOrScan()
+                }
+            } else update(state.copy(message = "Conecte o QCY H3 para alterar o ANC"))
+            return
+        }
         val payload = byteArrayOf(0x17, 0x03, mode.toByte(), scene.toByte(), strength.toByte())
         sendCustom(payload)
-        update(state.copy(ancMode = mode, ancScene = scene, ancStrength = strength, message = "Comando enviado ao QCY H3"))
+        update(state.copy(message = "Comando enviado ao QCY H3"))
+        handler.postDelayed({ if (state.connected) requestItem(0x17) }, 450)
     }
 
     /** JieLi RCSP attribute 5: 1 = normal, 2 = low-latency game mode. */
     fun setGameMode(enabled: Boolean) {
-        if (!state.connected) { update(state.copy(message = "Conecte o QCY H3 para alterar o Modo Gamer")); return }
+        if (!state.connected) {
+            if (autoReconnectPending || state.searching || state.audioConnected) {
+                pendingGameMode = enabled
+                val startConnection = !state.searching && !connecting
+                update(state.copy(searching = state.searching || startConnection, message = "Modo Gamer aguardando conexão BLE…"))
+                if (startConnection) {
+                    autoReconnectPending = false
+                    connectKnownOrScan()
+                }
+            } else update(state.copy(message = "Conecte o QCY H3 para alterar o Modo Gamer"))
+            return
+        }
         sendRcsp(0xC0, byteArrayOf(2, 5, if (enabled) 2.toByte() else 1.toByte()))
-        update(state.copy(gameMode = enabled, message = "Comando do Modo Gamer enviado"))
+        update(state.copy(message = "Comando do Modo Gamer enviado"))
         handler.postDelayed({ requestGameMode() }, 500)
     }
+
+    fun renameDevice(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || cleanName.toByteArray(Charsets.UTF_8).size > 31) return
+        if (!state.connected) {
+            pendingDeviceName = cleanName
+            update(state.copy(deviceName = cleanName, message = "Nome salvo; será enviado quando o Bluetooth conectar"))
+            if (!state.searching && (state.audioConnected || autoReconnectPending)) connectKnownOrScan()
+            return
+        }
+        sendDeviceName(cleanName)
+    }
+
+    private fun sendDeviceName(name: String) {
+        val encoded = name.toByteArray(Charsets.UTF_8)
+        sendRcsp(0xC0, byteArrayOf((encoded.size + 1).toByte(), 1) + encoded)
+        update(state.copy(deviceName = name, message = "Nome enviado ao QCY H3"))
+        // Read back JieLi attribute 1 after the write so the displayed device
+        // name can be corrected to the value acknowledged by the headset.
+        handler.postDelayed({
+            if (state.connected) sendRcsp(0xC1, byteArrayOf(0, 0, 0, 2))
+        }, 500)
+    }
+
+    /** Writes one H3 physical-button assignment using JieLi ADV key-settings attribute 2. */
+    fun setButtonMapping(eventId: Int, action: Int) {
+        if (!state.connected || eventId !in H3_BUTTON_EVENT_IDS || action !in H3_BUTTON_ACTIONS) return
+        val key = (eventId shr 8) and 0xFF
+        val gesture = eventId and 0xFF
+        val jieliAction = if (action == 0) 0x7F else action
+        val attemptId = nextButtonMappingAttemptId++
+        pendingButtonMappingVerification[eventId] = action
+        buttonMappingAttemptIds[eventId] = attemptId
+        // SetADV attributes use an LTV record: length (type + value), type, value.
+        // Attribute 2 stores a button event as key, gesture and action (3 value bytes).
+        sendRcsp(0xC0, byteArrayOf(4, 2, key.toByte(), gesture.toByte(), jieliAction.toByte()), eventId to action)
+        handler.postDelayed({ if (state.connected) requestButtonMappings() }, 450)
+        handler.postDelayed({
+            if (buttonMappingAttemptIds[eventId] == attemptId && pendingButtonMappingVerification[eventId] == action) {
+                finishButtonMapping(eventId, action, false)
+            }
+        }, 2_500)
+    }
+
+    private fun finishButtonMapping(eventId: Int, action: Int, success: Boolean) {
+        if (pendingButtonMappingVerification[eventId] != action) return
+        pendingButtonMappingVerification.remove(eventId)
+        buttonMappingAttemptIds.remove(eventId)
+        onButtonMappingResult(eventId, action, success)
+    }
+
+    private fun applySavedButtonMappings() {
+        val prefs = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE)
+        prefs.all.forEach { (key, value) ->
+            if (!key.startsWith(QCY_BUTTON_MAPPING_PREF_PREFIX)) return@forEach
+            val eventId = key.removePrefix(QCY_BUTTON_MAPPING_PREF_PREFIX).toIntOrNull() ?: return@forEach
+            val action = value as? Int ?: return@forEach
+            if (eventId in H3_BUTTON_EVENT_IDS && action in H3_BUTTON_ACTIONS) setButtonMapping(eventId, action)
+        }
+    }
+
+    private fun requestButtonMappings() = sendRcsp(0xC1, byteArrayOf(0, 0, 0, 4))
 
     private fun requestGameMode() = sendRcsp(0xC1, byteArrayOf(0, 0, 0, 0x20))
 
@@ -393,12 +845,13 @@ internal class QcyBleController(
         sendRcsp(0xFF, itemPayload)
     }
 
-    private fun sendRcsp(opcode: Int, payload: ByteArray) {
+    private fun sendRcsp(opcode: Int, payload: ByteArray, buttonMapping: Pair<Int, Int>? = null) {
         val body = byteArrayOf((seq++ and 0xff).toByte()) + payload
         val frame = byteArrayOf(
             0xFE.toByte(), 0xDC.toByte(), 0xBA.toByte(), 0xC0.toByte(), opcode.toByte(),
             ((body.size shr 8) and 0xff).toByte(), (body.size and 0xff).toByte()
         ) + body + byteArrayOf(0xEF.toByte())
+        if (buttonMapping != null) buttonMappingFrames[frame] = buttonMapping
         writeQueue.addLast(frame)
         writeNext()
     }
@@ -408,6 +861,7 @@ internal class QcyBleController(
         val characteristic = writeCharacteristic ?: return
         val currentGatt = gatt ?: return
         val frame = pendingWrite ?: writeQueue.pollFirst() ?: return
+        if (pendingWrite == null) pendingButtonMappingResult = buttonMappingFrames.remove(frame)
         pendingWrite = frame
         try {
             val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
@@ -415,6 +869,8 @@ internal class QcyBleController(
             } else if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             } else {
+                pendingButtonMappingResult?.let { finishButtonMapping(it.first, it.second, false) }
+                pendingButtonMappingResult = null
                 pendingWrite = null
                 update(state.copy(message = "O canal de comandos do QCY H3 não aceita escrita"))
                 return
@@ -431,6 +887,8 @@ internal class QcyBleController(
                 writeRetryCount++
                 if (writeRetryCount <= 3) handler.postDelayed({ writeNext() }, 180)
                 else {
+                    pendingButtonMappingResult?.let { finishButtonMapping(it.first, it.second, false) }
+                    pendingButtonMappingResult = null
                     pendingWrite = null
                     writeRetryCount = 0
                     update(state.copy(message = "O canal BLE recusou um comando"))
@@ -438,6 +896,8 @@ internal class QcyBleController(
                 }
             }
         } catch (_: SecurityException) {
+            pendingButtonMappingResult?.let { finishButtonMapping(it.first, it.second, false) }
+            pendingButtonMappingResult = null
             writing = false
             pendingWrite = null
             writeRetryCount = 0
@@ -506,7 +966,29 @@ internal class QcyBleController(
             val type = bytes[at + 1].toInt() and 0xFF
             val value = bytes.copyOfRange(at + 2, at + 1 + length)
             if (type == 0 && value.isNotEmpty()) updateBattery(value[0])
+            else if (type == 1 && value.isNotEmpty()) {
+                val name = value.toString(Charsets.UTF_8).substringBefore('\u0000').trim()
+                if (name.isNotEmpty()) update(state.copy(deviceName = name))
+            }
             else if (type == 5 && value.isNotEmpty()) update(state.copy(gameMode = (value[0].toInt() and 0xFF) == 2))
+            else if (type == 2 && value.size >= 3) {
+                val mappings = state.buttonMappings.toMutableMap()
+                var index = 0
+                while (index + 2 < value.size) {
+                    val key = value[index].toInt() and 0xFF
+                    val gesture = value[index + 1].toInt() and 0xFF
+                    val rawAction = value[index + 2].toInt() and 0xFF
+                    val action = if (rawAction == 0x7F) 0 else rawAction
+                    val eventId = (key shl 8) or gesture
+                    if (eventId in H3_BUTTON_EVENT_IDS && action in H3_BUTTON_ACTIONS) mappings[eventId] = action
+                    index += 3
+                }
+                pendingButtonMappingVerification.toMap().forEach { (eventId, expectedAction) ->
+                    val confirmedAction = mappings[eventId]
+                    if (confirmedAction != null) finishButtonMapping(eventId, expectedAction, confirmedAction == expectedAction)
+                }
+                update(state.copy(buttonMappings = mappings))
+            }
             at += 1 + length
         }
     }
@@ -514,7 +996,7 @@ internal class QcyBleController(
     private fun updateBattery(raw: Byte) {
         val value = raw.toInt() and 0xFF
         val battery = value and 0x7F
-        if (battery in 1..100) update(state.copy(battery = battery, charging = value and 0x80 != 0))
+        if (battery in 0..100) update(state.copy(battery = battery, charging = value and 0x80 != 0))
     }
 
     fun close() {
@@ -523,13 +1005,19 @@ internal class QcyBleController(
             try { context.unregisterReceiver(connectionReceiver) } catch (_: IllegalArgumentException) { }
             monitoringConnections = false
         }
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+        audioProfiles.keys.toList().forEach { profile ->
+            try { adapter?.closeProfileProxy(profile, audioProfiles[profile]) } catch (_: Exception) { }
+        }
+        audioProfiles.clear()
         closeGatt()
     }
 
     private fun closeGatt() {
+        handler.removeCallbacks(refreshDeviceState)
         handler.removeCallbacks(gattSetupTimeout)
         try { gatt?.disconnect(); gatt?.close() } catch (_: SecurityException) { }
-        gatt = null; writeCharacteristic = null; writing = false; pendingWrite = null; writeRetryCount = 0; connecting = false; writeQueue.clear()
+        gatt = null; writeCharacteristic = null; writing = false; pendingWrite = null; pendingButtonMappingResult = null; writeRetryCount = 0; connecting = false; writeQueue.clear(); buttonMappingFrames.clear()
     }
 
     private fun hasPermission(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -557,9 +1045,15 @@ internal class QcyBleController(
     }
 
     private companion object {
-        val SERVICE: UUID = UUID.fromString("0000A002-0000-1000-8000-00805F9B34FB")
-        val WRITE: UUID = UUID.fromString("00000001-0000-1000-8000-00805F9B34FB")
-        val NOTIFY: UUID = UUID.fromString("00000002-0000-1000-8000-00805F9B34FB")
+        val SERVICE: UUID = UUID.fromString("0000A001-0000-1000-8000-00805F9B34FB")
+        val LEGACY_SERVICE: UUID = UUID.fromString("0000A002-0000-1000-8000-00805F9B34FB")
+        val LEGACY_WRITE: UUID = UUID.fromString("00000001-0000-1000-8000-00805F9B34FB")
+        val LEGACY_NOTIFY: UUID = UUID.fromString("00000002-0000-1000-8000-00805F9B34FB")
+        val WRITE: UUID = UUID.fromString("00001001-0000-1000-8000-00805F9B34FB")
+        val NOTIFY: UUID = UUID.fromString("00001002-0000-1000-8000-00805F9B34FB")
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
+        const val DEVICE_STATE_REFRESH_INTERVAL_MS = 60_000L
+        val H3_BUTTON_EVENT_IDS = setOf(0x0301, 0x0501, 0x0701, 0x0702, 0x0703, 0x0704)
+        val H3_BUTTON_ACTIONS = setOf(0, 1, 2, 3, 4, 5, 6, 7, 11)
     }
 }

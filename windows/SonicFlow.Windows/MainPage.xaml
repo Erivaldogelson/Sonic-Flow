@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="SonicFlow_Windows.MainPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:SonicFlow_Windows"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+    mc:Ignorable="d">
+
+    <NavigationView
+        x:Name="ShellNavigationView"
+        IsBackButtonVisible="Collapsed"
+        IsPaneToggleButtonVisible="False"
+        IsSettingsVisible="True"
+        PaneDisplayMode="LeftCompact"
+        SelectionChanged="ShellNavigationView_SelectionChanged"
+        ItemInvoked="ShellNavigationView_ItemInvoked">
+        <NavigationView.PaneHeader>
+            <StackPanel Margin="16,18,16,20" Orientation="Horizontal" Spacing="12">
+                <Image Width="42" Height="42" Source="/Assets/SonicFlowLogo.png" Stretch="UniformToFill" />
+                <StackPanel VerticalAlignment="Center" Spacing="1">
+                    <TextBlock FontSize="19" FontWeight="SemiBold" Text="SonicFlow" />
+                    <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="QCY H3" />
+                </StackPanel>
+            </StackPanel>
+        </NavigationView.PaneHeader>
+
+        <NavigationView.MenuItems>
+            <NavigationViewItem Content="Meus fones" IsSelected="True" Tag="headphones">
+                <NavigationViewItem.Icon>
+                    <FontIcon Glyph="&#xE7F6;" />
+                </NavigationViewItem.Icon>
+            </NavigationViewItem>
+        </NavigationView.MenuItems>
+
+        <Grid Padding="24">
+            <ScrollViewer HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <Grid MinHeight="760" HorizontalAlignment="Stretch">
+                <Grid x:Name="HomeContent" HorizontalAlignment="Stretch" VerticalAlignment="Center">
+                    <Button Click="OpenButtons_Click" MaxWidth="760" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Background="#1D1B20" BorderThickness="0" CornerRadius="28" Padding="22" MinHeight="88">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <FontIcon FontSize="25" Glyph="&#xE8D6;" Foreground="#D0BCFF" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                <TextBlock FontSize="22" FontWeight="SemiBold" Text="Botões" />
+                                <TextBlock FontSize="13" Foreground="#CAC4D0" Text="Personalize os botões do QCY H3" />
+                            </StackPanel>
+                            <FontIcon Grid.Column="2" FontSize="18" Glyph="&#xE0E3;" Foreground="#CAC4D0" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+                </Grid>
+
+                <ScrollViewer x:Name="ButtonsContent" Visibility="Collapsed" MaxWidth="760" HorizontalAlignment="Stretch" VerticalAlignment="Top" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="18" Padding="0,4,0,24">
+                        <Button HorizontalAlignment="Left" Click="BackToHome_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
+                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72B;" /><TextBlock Text="Voltar" /></StackPanel>
+                        </Button>
+                        <StackPanel Spacing="4">
+                            <TextBlock FontSize="28" FontWeight="SemiBold" Text="Botões" />
+                            <TextBlock FontSize="14" Foreground="#CAC4D0" Text="Toque em um botão do QCY H3 para personalizar as ações." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border Background="#1D1B20" CornerRadius="28" Padding="12" HorizontalAlignment="Center">
+                            <Viewbox Width="342" Height="252" Stretch="Uniform" StretchDirection="Both">
+                                <Canvas Width="342" Height="252" AutomationProperties.Name="Borda do fone QCY H3 com o botão de multifunção, o microfone, o botão de volume com mais e menos, e a entrada de 3,5 mm">
+                                    <Button x:Name="MultiChip" Canvas.Left="0" Canvas.Top="0" Width="100" Height="48" Background="Transparent" BorderThickness="0" Padding="0" Click="SelectMultiFunction_Click">
+                                        <Border x:Name="MultiChipSurface" Width="100" Height="36" CornerRadius="18" BorderThickness="2" BorderBrush="#49454F"><TextBlock Text="Multifunção" FontSize="13" FontWeight="SemiBold" Foreground="#E6E0E9" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+                                    </Button>
+                                    <Button x:Name="VolumeUpChip" Canvas.Left="121" Canvas.Top="0" Width="100" Height="48" Background="Transparent" BorderThickness="0" Padding="0" Click="SelectVolumeUp_Click">
+                                        <Border x:Name="VolumeUpChipSurface" Width="100" Height="36" CornerRadius="18" BorderThickness="2" BorderBrush="#49454F"><TextBlock Text="Volume +" FontSize="13" FontWeight="SemiBold" Foreground="#E6E0E9" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+                                    </Button>
+                                    <Button x:Name="VolumeDownChip" Canvas.Left="242" Canvas.Top="0" Width="100" Height="48" Background="Transparent" BorderThickness="0" Padding="0" Click="SelectVolumeDown_Click">
+                                        <Border x:Name="VolumeDownChipSurface" Width="100" Height="36" CornerRadius="18" BorderThickness="2" BorderBrush="#49454F"><TextBlock Text="Volume −" FontSize="13" FontWeight="SemiBold" Foreground="#E6E0E9" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+                                    </Button>
+                                    <Line x:Name="MultiGuide" X1="50" Y1="38" X2="67" Y2="141" Stroke="#D0BCFF" StrokeThickness="2" />
+                                    <Line x:Name="VolumeUpGuide" X1="171" Y1="38" X2="156" Y2="141" Stroke="#6B6670" StrokeThickness="2" />
+                                    <Line x:Name="VolumeDownGuide" X1="292" Y1="38" X2="218" Y2="141" Stroke="#6B6670" StrokeThickness="2" />
+                                    <Ellipse x:Name="MultiGuideDot" Canvas.Left="63.5" Canvas.Top="137.5" Width="7" Height="7" Fill="#D0BCFF" />
+                                    <Ellipse x:Name="VolumeUpGuideDot" Canvas.Left="152.5" Canvas.Top="137.5" Width="7" Height="7" Fill="#6B6670" />
+                                    <Ellipse x:Name="VolumeDownGuideDot" Canvas.Left="214.5" Canvas.Top="137.5" Width="7" Height="7" Fill="#6B6670" />
+                                    <Border Canvas.Left="4" Canvas.Top="176" Width="334" Height="62" CornerRadius="31" Background="#E4DFD6" />
+                                    <Line X1="20" Y1="190" X2="322" Y2="190" Stroke="#CFC9BF" StrokeThickness="2" />
+                                    <Path Data="M 12,180 C 16,123 76,94 171,94 C 266,94 326,123 330,180 Z" Fill="#F5F2EC" />
+                                    <Ellipse Canvas.Left="79" Canvas.Top="102" Width="184" Height="16" Fill="#BFFFFFFF" />
+                                    <Border Canvas.Left="44" Canvas.Top="145" Width="46" Height="26" CornerRadius="13" Background="#FFFFFF" BorderBrush="#D5D0C8" BorderThickness="1.5" />
+                                    <Border x:Name="MultiSelected" Canvas.Left="41" Canvas.Top="142" Width="52" Height="32" CornerRadius="16" Background="#EADDFF" BorderBrush="#D0BCFF" BorderThickness="3" Visibility="Visible" />
+                                    <Ellipse x:Name="MultiRing" Canvas.Left="60" Canvas.Top="151" Width="14" Height="14" Stroke="#381E72" StrokeThickness="2.5" Fill="Transparent" />
+                                    <Ellipse x:Name="MultiCenter" Canvas.Left="64.8" Canvas.Top="155.8" Width="4.4" Height="4.4" Fill="#381E72" />
+                                    <Ellipse Canvas.Left="109.5" Canvas.Top="155.5" Width="5" Height="5" Fill="#3A3840" />
+                                    <Border Canvas.Left="132" Canvas.Top="145" Width="110" Height="26" CornerRadius="13" Background="#FFFFFF" BorderBrush="#D5D0C8" BorderThickness="1.5" />
+                                    <Border x:Name="VolumeUpSelected" Canvas.Left="129" Canvas.Top="142" Width="56" Height="32" CornerRadius="16,0,0,16" Background="#EADDFF" BorderBrush="#D0BCFF" BorderThickness="3" Visibility="Collapsed" />
+                                    <Border x:Name="VolumeDownSelected" Canvas.Left="189" Canvas.Top="142" Width="56" Height="32" CornerRadius="0,16,16,0" Background="#EADDFF" BorderBrush="#D0BCFF" BorderThickness="3" Visibility="Collapsed" />
+                                    <Line x:Name="VolumePlusVertical" X1="156" Y1="151" X2="156" Y2="165" Stroke="#6B6670" StrokeThickness="2.5" />
+                                    <Line x:Name="VolumePlusHorizontal" X1="149" Y1="158" X2="163" Y2="158" Stroke="#6B6670" StrokeThickness="2.5" />
+                                    <Line x:Name="VolumeMinusLine" X1="211" Y1="158" X2="225" Y2="158" Stroke="#6B6670" StrokeThickness="2.5" />
+                                    <Ellipse Canvas.Left="292" Canvas.Top="150" Width="16" Height="16" Fill="#D8D3CA" />
+                                    <Ellipse Canvas.Left="295.5" Canvas.Top="153.5" Width="9" Height="9" Fill="#3A3840" />
+                                    <Button Canvas.Left="36" Canvas.Top="136" Width="62" Height="48" Background="Transparent" BorderThickness="0" Click="SelectMultiFunction_Click" AutomationProperties.Name="Selecionar botão multifunção" />
+                                    <Button Canvas.Left="127" Canvas.Top="136" Width="58" Height="48" Background="Transparent" BorderThickness="0" Click="SelectVolumeUp_Click" AutomationProperties.Name="Selecionar Volume mais" />
+                                    <Button Canvas.Left="187" Canvas.Top="136" Width="60" Height="48" Background="Transparent" BorderThickness="0" Click="SelectVolumeDown_Click" AutomationProperties.Name="Selecionar Volume menos" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock x:Name="ButtonSectionTitle" FontSize="14" FontWeight="SemiBold" CharacterSpacing="50" Foreground="#D0BCFF" Text="MULTIFUNÇÃO" />
+                        <StackPanel x:Name="ButtonActionsList" Spacing="8" />
+                    </StackPanel>
+                </ScrollViewer>
+
+                <StackPanel x:Name="DashboardContent" MaxWidth="1180" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="24">
+                    <StackPanel Spacing="8" HorizontalAlignment="Center">
+                        <TextBlock FontSize="30" FontWeight="SemiBold" Text="Meus fones" TextAlignment="Center" />
+                        <TextBlock x:Name="PageSubtitle" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Conecte-se ao QCY H3 e ajuste o áudio por Bluetooth." TextAlignment="Center" />
+                        <Border x:Name="ConnectionPill" Padding="14,9" HorizontalAlignment="Center" Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="16">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="#FF8A8A8A" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ConnectionPillText" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Text="Desconectado" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <Grid x:Name="DashboardGrid" SizeChanged="DashboardGrid_SizeChanged" ColumnSpacing="20" RowSpacing="20">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="DeviceColumn" Width="1.05*" MinWidth="300" />
+                            <ColumnDefinition x:Name="ControlsColumn" Width="1*" MinWidth="300" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Border x:Name="DeviceCard" Grid.RowSpan="2" Padding="28" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="24">
+                            <Grid RowSpacing="22">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="DISPOSITIVO" TextAlignment="Center" />
+                                    <TextBlock x:Name="DeviceNameText" FontSize="25" FontWeight="SemiBold" Text="QCY H3" TextAlignment="Center" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DeviceStatusText" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Pronto para conectar" TextWrapping="Wrap" TextAlignment="Center" />
+                                </StackPanel>
+
+                                <Grid x:Name="DeviceVisualGrid" Grid.Row="1" MinHeight="270" VerticalAlignment="Center">
+                                    <Border x:Name="DeviceImageHalo" Width="250" Height="250" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#178078D8" CornerRadius="125" />
+                                    <Image x:Name="HeadphoneImage" Width="230" Height="260" HorizontalAlignment="Center" VerticalAlignment="Center" Source="/Assets/QcyH3White.png" Stretch="Uniform" />
+                                </Grid>
+
+                                <StackPanel Grid.Row="2" Spacing="9">
+                                    <TextBlock FontWeight="SemiBold" Text="Bateria do fone" TextAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+                                        <TextBlock x:Name="BatteryText" VerticalAlignment="Center" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="—" />
+                                        <FontIcon x:Name="BatteryGlyph" FontFamily="Segoe Fluent Icons" FontSize="34" Glyph="&#xE850;" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="BatteryChargingText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Os dados da bateria aparecem quando o fone se conecta." TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <Button x:Name="ConnectButton" Grid.Row="3" HorizontalAlignment="Stretch" Content="Conectar" Click="ConnectButton_Click" Style="{StaticResource AccentButtonStyle}" />
+                            </Grid>
+                        </Border>
+
+                        <Border x:Name="AncCard" Grid.Column="1" Padding="24" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="24">
+                            <StackPanel Spacing="18">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <TextBlock FontSize="21" FontWeight="SemiBold" Text="Cancelamento de ruído" TextAlignment="Center" />
+                                    <TextBlock FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Escolha como quer ouvir o ambiente." TextAlignment="Center" />
+                                </StackPanel>
+
+                                <Grid x:Name="NoiseModesGrid" ColumnSpacing="8" RowSpacing="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition x:Name="NoiseModeColumn1" Width="*" />
+                                        <ColumnDefinition x:Name="NoiseModeColumn2" Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition x:Name="NoiseModeRow0" Height="Auto" />
+                                        <RowDefinition x:Name="NoiseModeRow1" Height="Auto" />
+                                        <RowDefinition x:Name="NoiseModeRow2" Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <RadioButton x:Name="OffModeRadio" HorizontalAlignment="Center" GroupName="NoiseMode" IsEnabled="False" Checked="NoiseMode_Checked">
+                                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE767;" /><TextBlock Text="Desligado" /></StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="AncModeRadio" Grid.Column="1" HorizontalAlignment="Center" GroupName="NoiseMode" IsEnabled="False" Checked="NoiseMode_Checked">
+                                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE911;" /><TextBlock Text="ANC" /></StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="TransparencyModeRadio" Grid.Column="2" HorizontalAlignment="Center" GroupName="NoiseMode" IsEnabled="False" Checked="NoiseMode_Checked">
+                                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xF270;" /><TextBlock Text="Transparência" /></StackPanel>
+                                    </RadioButton>
+                                </Grid>
+
+                                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                                <StackPanel x:Name="AncOptionsPanel" Spacing="10">
+                                    <Grid x:Name="SceneSettingGrid" RowSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock x:Name="AncSceneLabel" VerticalAlignment="Center" FontWeight="SemiBold" Text="Cena ANC" />
+                                        <ComboBox x:Name="AncScenePicker" Grid.Column="1" Width="200" HorizontalAlignment="Right" IsEnabled="False" SelectedIndex="2" SelectionChanged="AncScenePicker_SelectionChanged">
+                                            <ComboBoxItem Content="Redução de ruído" />
+                                            <ComboBoxItem Content="Deslocamento" />
+                                            <ComboBoxItem Content="Ambiente interno" />
+                                            <ComboBoxItem Content="Redução de vento" />
+                                            <ComboBoxItem Content="Adaptativo" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid x:Name="StrengthSettingGrid" RowSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock x:Name="AncStrengthText" FontWeight="SemiBold" Text="Intensidade 3/3" />
+                                        <Slider x:Name="AncStrengthSlider" Grid.Column="1" Width="200" HorizontalAlignment="Right" IsEnabled="False" Minimum="0" Maximum="2" StepFrequency="1" Value="2" ValueChanged="AncStrengthSlider_ValueChanged" />
+                                    </Grid>
+                                </StackPanel>
+
+                                <TextBlock x:Name="AncHintText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Conecte o QCY H3 para enviar os controles ANC." TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="GameCard" Grid.Row="1" Grid.Column="1" Padding="24" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="24">
+                            <Grid x:Name="GameCardGrid" ColumnSpacing="14" RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Border x:Name="GameIconBorder" Width="46" Height="46" Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="15">
+                                    <FontIcon FontSize="21" Glyph="&#xE7FC;" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel x:Name="GameDescription" Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                    <TextBlock FontSize="16" FontWeight="SemiBold" Text="Modo Gamer" />
+                                    <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Ativa o modo de baixa latência do QCY H3." TextWrapping="WrapWholeWords" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="GameModeToggle" Grid.Column="2" VerticalAlignment="Center" IsEnabled="False" Toggled="GameModeToggle_Toggled" OnContent="Ativado" OffContent="Desativado" />
+                            </Grid>
+                        </Border>
+
+                        <Border x:Name="ButtonCard" Grid.Row="2" Grid.Column="1" Padding="24" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="24">
+                            <StackPanel Spacing="10">
+                                <TextBlock FontSize="19" FontWeight="SemiBold" Text="Remapear botões" />
+                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Escolha o que cada clique dos botões físicos faz." TextWrapping="Wrap" />
+                                <Grid ColumnSpacing="12" RowSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="1.3*" /></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="Volume + • clique" /><ComboBox x:Name="VolumeUpAction" Grid.Column="1" Tag="1281" SelectedValuePath="Tag" IsEnabled="False" SelectionChanged="ButtonAction_SelectionChanged">
+                                        <ComboBoxItem Content="Aumentar volume" Tag="5" /><ComboBoxItem Content="Diminuir volume" Tag="6" /><ComboBoxItem Content="Próxima faixa" Tag="3" /><ComboBoxItem Content="Faixa anterior" Tag="2" /><ComboBoxItem Content="Reproduzir / pausar" Tag="1" /><ComboBoxItem Content="Assistente de voz" Tag="4" /><ComboBoxItem Content="Modo Gamer" Tag="7" /><ComboBoxItem Content="Alternar ANC" Tag="11" /><ComboBoxItem Content="Nenhuma ação" Tag="0" />
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="Volume − • clique" /><ComboBox x:Name="VolumeDownAction" Grid.Row="1" Grid.Column="1" Tag="769" SelectedValuePath="Tag" IsEnabled="False" SelectionChanged="ButtonAction_SelectionChanged">
+                                        <ComboBoxItem Content="Aumentar volume" Tag="5" /><ComboBoxItem Content="Diminuir volume" Tag="6" /><ComboBoxItem Content="Próxima faixa" Tag="3" /><ComboBoxItem Content="Faixa anterior" Tag="2" /><ComboBoxItem Content="Reproduzir / pausar" Tag="1" /><ComboBoxItem Content="Assistente de voz" Tag="4" /><ComboBoxItem Content="Modo Gamer" Tag="7" /><ComboBoxItem Content="Alternar ANC" Tag="11" /><ComboBoxItem Content="Nenhuma ação" Tag="0" />
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="Multifunção • 1 clique" /><ComboBox x:Name="MfbSingleAction" Grid.Row="2" Grid.Column="1" Tag="1793" SelectedValuePath="Tag" IsEnabled="False" SelectionChanged="ButtonAction_SelectionChanged">
+                                        <ComboBoxItem Content="Aumentar volume" Tag="5" /><ComboBoxItem Content="Diminuir volume" Tag="6" /><ComboBoxItem Content="Próxima faixa" Tag="3" /><ComboBoxItem Content="Faixa anterior" Tag="2" /><ComboBoxItem Content="Reproduzir / pausar" Tag="1" /><ComboBoxItem Content="Assistente de voz" Tag="4" /><ComboBoxItem Content="Modo Gamer" Tag="7" /><ComboBoxItem Content="Alternar ANC" Tag="11" /><ComboBoxItem Content="Nenhuma ação" Tag="0" />
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="3" VerticalAlignment="Center" Text="Multifunção • 2 cliques" /><ComboBox x:Name="MfbDoubleAction" Grid.Row="3" Grid.Column="1" Tag="1794" SelectedValuePath="Tag" IsEnabled="False" SelectionChanged="ButtonAction_SelectionChanged">
+                                        <ComboBoxItem Content="Aumentar volume" Tag="5" /><ComboBoxItem Content="Diminuir volume" Tag="6" /><ComboBoxItem Content="Próxima faixa" Tag="3" /><ComboBoxItem Content="Faixa anterior" Tag="2" /><ComboBoxItem Content="Reproduzir / pausar" Tag="1" /><ComboBoxItem Content="Assistente de voz" Tag="4" /><ComboBoxItem Content="Modo Gamer" Tag="7" /><ComboBoxItem Content="Alternar ANC" Tag="11" /><ComboBoxItem Content="Nenhuma ação" Tag="0" />
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="4" VerticalAlignment="Center" Text="Multifunção • 3 cliques" /><ComboBox x:Name="MfbTripleAction" Grid.Row="4" Grid.Column="1" Tag="1795" SelectedValuePath="Tag" IsEnabled="False" SelectionChanged="ButtonAction_SelectionChanged">
+                                        <ComboBoxItem Content="Aumentar volume" Tag="5" /><ComboBoxItem Content="Diminuir volume" Tag="6" /><ComboBoxItem Content="Próxima faixa" Tag="3" /><ComboBoxItem Content="Faixa anterior" Tag="2" /><ComboBoxItem Content="Reproduzir / pausar" Tag="1" /><ComboBoxItem Content="Assistente de voz" Tag="4" /><ComboBoxItem Content="Modo Gamer" Tag="7" /><ComboBoxItem Content="Alternar ANC" Tag="11" /><ComboBoxItem Content="Nenhuma ação" Tag="0" />
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="5" VerticalAlignment="Center" Text="Multifunção • 4 cliques" /><ComboBox x:Name="MfbQuadAction" Grid.Row="5" Grid.Column="1" Tag="1796" SelectedValuePath="Tag" IsEnabled="False" SelectionChanged="ButtonAction_SelectionChanged">
+                                        <ComboBoxItem Content="Aumentar volume" Tag="5" /><ComboBoxItem Content="Diminuir volume" Tag="6" /><ComboBoxItem Content="Próxima faixa" Tag="3" /><ComboBoxItem Content="Faixa anterior" Tag="2" /><ComboBoxItem Content="Reproduzir / pausar" Tag="1" /><ComboBoxItem Content="Assistente de voz" Tag="4" /><ComboBoxItem Content="Modo Gamer" Tag="7" /><ComboBoxItem Content="Alternar ANC" Tag="11" /><ComboBoxItem Content="Nenhuma ação" Tag="0" />
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <TextBlock x:Name="FooterText" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Text="Os comandos são enviados diretamente ao fone pelo protocolo Bluetooth LE do fabricante." TextAlignment="Center" />
+                </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+    </NavigationView>
+</Page>

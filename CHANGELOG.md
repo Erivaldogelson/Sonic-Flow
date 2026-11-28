@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.34 (Android) / 2.0.36 (Windows) — 2026-11-27
+
+- Android: onboarding e emparelhamento do QCY H3, remapeamento de botões, nome enviado ao fone e controles ANC/Modo Gamer.
+- Android: layout adaptável a tablets e dobráveis, gesto preditivo de retorno lateral e navegação compacta durante a rolagem.
+- Android: acesso à atualização de firmware pelo app oficial QCY.
+- Windows: layout principal restaurado com remapeamento de botões integrado.
+
 ## 1.1.0 — 2026-11-11
 
 - A Now Bar fica oculta enquanto o SonicFlow está aberto e volta a aparecer quando o app vai para segundo plano.

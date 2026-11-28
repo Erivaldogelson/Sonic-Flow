@@ -116,7 +116,7 @@ class ConnectionPopupService : Service() {
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
         try { ContextCompat.registerReceiver(this, aclReceiver, aclFilter, ContextCompat.RECEIVER_EXPORTED) } catch (_: SecurityException) { }
-        controller = QcyBleController(this) { state ->
+        controller = QcyBleController(this, onState = { state ->
             latestState = state
             publishState(state)
             updateLiveNotification(state)
@@ -128,8 +128,12 @@ class ConnectionPopupService : Service() {
                 if (prefs.getBoolean("connection_popup", true)) showConnectionPopup(displayName, state.battery, state.charging)
             }
             if (state.connected) updatePopupBattery(state.battery, state.charging)
-            lastConnected = state.connected
-        }
+            if (state.connected) lastConnected = true
+            else if (!state.searching) lastConnected = false
+        }, onButtonMappingResult = { eventId, action, success ->
+            sendBroadcast(Intent(ACTION_BUTTON_MAPPING_RESULT).setPackage(packageName)
+                .putExtra("eventId", eventId).putExtra("action", action).putExtra("success", success))
+        })
         controller.startAutoConnect()
         handler.post(autoGameModeMonitor)
     }
@@ -140,8 +144,14 @@ class ConnectionPopupService : Service() {
         }
         when (intent?.action) {
             ACTION_SCAN -> controller.connectKnownOrScan()
+            ACTION_SELECT_DEVICE -> controller.selectDevice(intent.getStringExtra("address").orEmpty())
+            ACTION_FORGET_DEVICE -> controller.forgetDevice()
             ACTION_SET_MODE -> controller.setNoiseMode(intent.getIntExtra("mode", 2), intent.getIntExtra("scene", 0), intent.getIntExtra("strength", 0))
             ACTION_SET_GAME_MODE -> controller.setGameMode(intent.getBooleanExtra("enabled", false))
+            ACTION_SET_BUTTON_MAPPING -> {
+                controller.setButtonMapping(intent.getIntExtra("eventId", -1), intent.getIntExtra("action", -1))
+            }
+            ACTION_RENAME_DEVICE -> controller.renameDevice(intent.getStringExtra("name").orEmpty())
             ACTION_REFRESH_LIVE_NOTIFICATION -> { createNotificationChannels(); updateLiveNotification(latestState) }
             ACTION_HIDE_POPUP -> { removePopup(); removeStatusCard(); updateLiveNotification(latestState) }
         }
@@ -152,10 +162,13 @@ class ConnectionPopupService : Service() {
     private fun publishState(state: QcyBleController.State) {
         sendBroadcast(Intent(ACTION_STATE).setPackage(packageName)
             .putExtra("connected", state.connected).putExtra("searching", state.searching)
+            .putExtra("audioConnected", state.audioConnected)
             .putExtra("message", state.message).putExtra("battery", state.battery ?: -1)
             .putExtra("charging", state.charging).putExtra("ancMode", state.ancMode ?: -1)
             .putExtra("ancScene", state.ancScene).putExtra("ancStrength", state.ancStrength)
-            .putExtra("gameMode", state.gameMode ?: false).putExtra("deviceName", state.deviceName))
+            .putExtra("gameMode", state.gameMode?.let { if (it) 1 else 0 } ?: -1).putExtra("deviceName", state.deviceName)
+            .putExtra("buttonMappings", state.buttonMappings.flatMap { listOf(it.key, it.value) }.toIntArray())
+            .putExtra("displayName", getSharedPreferences("sonicflow", MODE_PRIVATE).getString("popup_display_name", "")?.trim().orEmpty().ifBlank { state.deviceName }))
     }
 
     private fun startForegroundServiceNotification() {
@@ -239,6 +252,7 @@ class ConnectionPopupService : Service() {
             .setContentIntent(openApp)
             .setSubText(SonicLocale.text(this, "SonicFlow"))
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -250,6 +264,10 @@ class ConnectionPopupService : Service() {
             .addAction(modeAction("ANC", 1, state.ancScene, state.ancStrength))
             .addAction(modeAction(SonicLocale.text(this, "Transparência"), 3, 1, 4))
             .build()
+        if (Build.VERSION.SDK_INT >= 36) {
+            val promotable = notification.hasPromotableCharacteristics()
+            android.util.Log.i("SonicFlowLiveUpdate", "Live Update promotable=$promotable")
+        }
         manager.notify(LIVE_NOTIFICATION_ID, notification)
     }
 
@@ -439,7 +457,13 @@ class ConnectionPopupService : Service() {
             val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(NotificationChannel(CHANNEL_SERVICE, "Monitoramento Bluetooth", NotificationManager.IMPORTANCE_LOW))
             manager.createNotificationChannel(NotificationChannel(CHANNEL_POPUP, "Conexão dos fones", NotificationManager.IMPORTANCE_HIGH))
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_LIVE, SonicLocale.text(this, "Live notifications"), NotificationManager.IMPORTANCE_DEFAULT))
+            // Notification channel settings are immutable after creation. Use a new ID so
+            // existing installs receive the silent, vibration-free Live Update settings.
+            val liveChannel = NotificationChannel(CHANNEL_LIVE, SonicLocale.text(this, "Live notifications"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
+            manager.createNotificationChannel(liveChannel)
         }
     }
 
@@ -486,15 +510,20 @@ class ConnectionPopupService : Service() {
     companion object {
         const val ACTION_STOP = "com.sonicflow.action.STOP_POPUP_SERVICE"
         const val ACTION_SCAN = "com.sonicflow.action.SCAN"
+        const val ACTION_SELECT_DEVICE = "com.sonicflow.action.SELECT_DEVICE"
+        const val ACTION_FORGET_DEVICE = "com.sonicflow.action.FORGET_DEVICE"
         const val ACTION_SET_MODE = "com.sonicflow.action.SET_MODE"
         const val ACTION_SET_GAME_MODE = "com.sonicflow.action.SET_GAME_MODE"
+        const val ACTION_SET_BUTTON_MAPPING = "com.sonicflow.action.SET_BUTTON_MAPPING"
+        const val ACTION_BUTTON_MAPPING_RESULT = "com.sonicflow.action.BUTTON_MAPPING_RESULT"
+        const val ACTION_RENAME_DEVICE = "com.sonicflow.action.RENAME_DEVICE"
         const val ACTION_GET_STATE = "com.sonicflow.action.GET_STATE"
         const val ACTION_HIDE_POPUP = "com.sonicflow.action.HIDE_POPUP"
         const val ACTION_STATE = "com.sonicflow.action.STATE"
         const val ACTION_REFRESH_LIVE_NOTIFICATION = "com.sonicflow.action.REFRESH_LIVE_NOTIFICATION"
         const val CHANNEL_SERVICE = "sonicflow_monitor"
         const val CHANNEL_POPUP = "sonicflow_popup"
-        const val CHANNEL_LIVE = "sonicflow_live"
+        const val CHANNEL_LIVE = "sonicflow_live_v2"
         const val SERVICE_NOTIFICATION_ID = 3501
         const val POPUP_NOTIFICATION_ID = 3502
         const val STATUS_CARD_NOTIFICATION_ID = 3503

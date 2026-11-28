@@ -1,10 +1,10 @@
 # SonicFlow
 
-Aplicativo Android para acompanhar e controlar o headphone **QCY H3**. O projeto usa Kotlin, Jetpack Compose e Material 3, com cores dinâmicas do Material You no Android 12 ou posterior.
+Aplicativos Android e Windows para acompanhar e controlar o headphone **QCY H3**. O Android usa Kotlin, Jetpack Compose e Material 3; o Windows usa WinUI 3 e Windows App SDK.
 
 > O desenvolvimento foi validado por compilação. Os comandos Bluetooth dependem do firmware e precisam ser conferidos com o headphone conectado; não há teste automatizado de hardware neste repositório.
 
-## Recursos
+## Recursos no Android
 
 - Conexão e reconexão Bluetooth LE com o QCY H3.
 - Estado da conexão e nível de bateria anunciado pelo headphone.
@@ -20,8 +20,9 @@ Aplicativo Android para acompanhar e controlar o headphone **QCY H3**. O projeto
 
 - Android 8.0 (API 26) ou posterior.
 - JDK 17.
-- Android SDK Platform 35 para compilar.
+- Android SDK Platform 36 para compilar.
 - Gradle Wrapper 8.14.3 incluído no repositório.
+- Para compilar o app Windows, use Windows 10/11 com .NET SDK e Windows App SDK compatíveis com `windows/SonicFlow.Windows/SonicFlow.Windows.csproj`.
 
 ## Abrir e compilar
 
@@ -72,6 +73,8 @@ app/src/main/java/com/sonicflow/
 ├── ConnectionPopupService.kt   # Serviço Bluetooth e cartões/notificações de conexão
 ├── AndroidEqualizer.kt         # Integração com o equalizador do Android
 └── SonicLocale.kt              # Idiomas e traduções da interface
+
+windows/SonicFlow.Windows/       # App WinUI 3, controle BLE e empacotamento MSIX
 ```
 
 ## Bluetooth e referências
@@ -93,7 +96,7 @@ O app usa a internet para carregar a imagem oficial do headphone. Os links socia
 
 ## Releases
 
-Os APKs para instalação são publicados como assets na página [Releases](https://github.com/Erivaldogelson/Sonic-Flow/releases). Para baixar a versão de teste mais recente, abra a release marcada como mais recente e baixe o APK debug anexado.
+Os APKs Android e os pacotes de instalação Windows são publicados como assets na página [Releases](https://github.com/Erivaldogelson/Sonic-Flow/releases). O APK é de depuração; no Windows, extraia o ZIP e execute `Install-SonicFlow.ps1` como administrador, conforme o `LEIA-ME.txt` incluído.
 
 ## Créditos
 

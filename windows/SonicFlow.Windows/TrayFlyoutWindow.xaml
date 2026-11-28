@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Window
+    x:Class="SonicFlow_Windows.TrayFlyoutWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="SonicFlow">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+    <Border Padding="16"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="12">
+        <ScrollViewer HorizontalContentAlignment="Stretch"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12" HorizontalAlignment="Stretch">
+                <Button Height="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        Click="Open_Click" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                    <Grid>
+                        <FontIcon HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0"
+                                  FontFamily="Segoe Fluent Icons" Glyph="&#xE8A7;" />
+                        <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="15"
+                                   FontWeight="SemiBold" Text="Abrir SonicFlow" />
+                    </Grid>
+                </Button>
+
+                <Border Padding="16,14" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DeviceNameText" FontSize="20" FontWeight="SemiBold"
+                                       Text="QCY H3" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <Border x:Name="DeviceIconPlate" Grid.Column="1" Width="58" Height="58" Padding="3"
+                                    Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="15">
+                                <Image Source="/Assets/QcyH3White.png" Stretch="Uniform"
+                                       AutomationProperties.Name="QCY H3" />
+                            </Border>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="#FF8A8A8A" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ConnectionStatusText" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="14" Text="Desconectado" VerticalAlignment="Center" />
+                            <Grid x:Name="BatteryIcon" Width="34" Height="24" Margin="12,0,0,0" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="25" />
+                                    <ColumnDefinition Width="4" />
+                                    <ColumnDefinition Width="5" />
+                                </Grid.ColumnDefinitions>
+                                <Border BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" BorderThickness="1.5"
+                                        CornerRadius="4" Padding="2" VerticalAlignment="Center" Height="16">
+                                    <Grid>
+                                        <Border x:Name="BatteryFill" Width="1" HorizontalAlignment="Left" CornerRadius="2" Background="#30D158" />
+                                    </Grid>
+                                </Border>
+                                <Border Grid.Column="1" Width="3" Height="7" Background="{ThemeResource TextFillColorSecondaryBrush}"
+                                        CornerRadius="0,2,2,0" VerticalAlignment="Center" />
+                            </Grid>
+                            <TextBlock x:Name="BatteryText" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="14" Text="—" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Margin="2,2,0,0" FontSize="16" FontWeight="SemiBold" Text="Controles de ruído" />
+                <StackPanel Spacing="6">
+                    <Button x:Name="AncButton" Height="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Click="Anc_Click" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE911;" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="14" Text="Cancelamento ativo" />
+                            <FontIcon x:Name="AncCheck" Grid.Column="2" Glyph="&#xE73E;" Visibility="Collapsed" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="TransparencyButton" Height="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Click="Transparency_Click" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xF270;" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="14" Text="Som ambiente" />
+                            <FontIcon x:Name="TransparencyCheck" Grid.Column="2" Glyph="&#xE73E;" Visibility="Collapsed" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="OffButton" Height="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Click="Off_Click" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE767;" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="14" Text="Desligado" />
+                            <FontIcon x:Name="OffCheck" Grid.Column="2" Glyph="&#xE73E;" Visibility="Collapsed" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+                </StackPanel>
+
+                <Border Padding="12,8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                    <StackPanel Spacing="6">
+                        <Grid Height="42">
+                            <TextBlock VerticalAlignment="Center" FontSize="14" Text="Modo Gamer" />
+                            <ToggleSwitch x:Name="GameModeToggle" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                          Toggled="GameMode_Toggled" />
+                        </Grid>
+                        <Button Height="42" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                Click="Disconnect_Click" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10"
+                                PointerEntered="Disconnect_PointerEntered" PointerExited="Disconnect_PointerExited">
+                            <TextBlock HorizontalAlignment="Center" FontSize="14" Text="Desconectar" />
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Border>
+</Window>

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "SonicFlow.Windows (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "SonicFlow.Windows (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}
