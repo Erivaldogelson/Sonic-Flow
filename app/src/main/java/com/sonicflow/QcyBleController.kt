@@ -111,7 +111,7 @@ internal class QcyBleController(
             scheduleReconnect()
             return@Runnable
         }
-        if (state.audioConnected || isQcyAudioConnected() || hasPairedQcyDevice()) {
+        if (state.audioConnected || isQcyAudioConnected() || hasPairedQcyDevice() || hasConfiguredDevice()) {
             autoReconnectPending = true
             stopScan(null)
             update(state.copy(searching = true, connected = false, message = "Aguardando o canal BLE ficar livre; nova tentativa automática em breve…"))
@@ -142,18 +142,19 @@ internal class QcyBleController(
 
     private fun scheduleReconnect() {
         handler.removeCallbacks(reconnectRunnable)
-        if (reconnectAttempts >= 3) {
+        if (!hasConfiguredDevice()) {
             autoReconnectPending = false
             closeGatt()
-            val detail = lastGattFailure?.let { " Última falha: $it." }.orEmpty()
-            stopScan("O canal BLE do QCY H3 não conectou após 3 tentativas.$detail Toque em Conectar para tentar novamente.")
             return
         }
+        autoReconnectPending = true
         // Another client (for example the Windows companion) may temporarily own
         // the headset's single BLE link. Keep retrying while its audio link is up;
         // once the other client releases GATT, this Android client takes over.
-        val exponent = (reconnectAttempts - 1).coerceIn(0, 4)
-        val delayMs = (1_500L * (1L shl exponent)).coerceAtMost(20_000L)
+        // Do not stop after a fixed number of misses: the foreground service also
+        // reconnects when the UI is closed. Back off to reduce background scanning.
+        val exponent = reconnectAttempts.coerceIn(0, 5)
+        val delayMs = (1_500L * (1L shl exponent)).coerceAtMost(30_000L)
         handler.postDelayed(reconnectRunnable, delayMs)
     }
 
@@ -273,6 +274,15 @@ internal class QcyBleController(
         }
         ensureConnectionMonitor()
         connectKnownOrScan()
+    }
+
+    /** Recheck the stored headset when the app returns to the foreground. */
+    fun ensureConnected() {
+        if (!hasConfiguredDevice() || state.connected || connecting || state.searching) return
+        reconnectAttempts = 0
+        triedSavedBleAddress = false
+        autoReconnectPending = false
+        connectKnownOrScanInternal()
     }
 
     /** Try the already paired/active H3 first; its A2DP address may differ from its BLE address. */

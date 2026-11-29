@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         appIsVisible = true
         if (Build.VERSION.SDK_INT < 31 || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
-            ContextCompat.startForegroundService(this, Intent(this, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_HIDE_POPUP))
+            ContextCompat.startForegroundService(this, Intent(this, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_ENSURE_CONNECTION))
         }
     }
 
@@ -559,7 +559,7 @@ private fun SonicFlowHome() {
                         if (!bluetoothState.connected && bluetoothState.message.isNotBlank()) Text(tx(bluetoothState.message), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                BatteryIndicator(bluetoothState.battery, bluetoothState.charging, bluetoothState.connected, Modifier.fillMaxWidth().height(48.dp))
+                BatteryIndicator(bluetoothState.battery, bluetoothState.connected, Modifier.fillMaxWidth().height(48.dp))
                 Text(tx("Noise cancellation"), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = if (bluetoothState.connected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline)
                 Card(shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1932,12 +1932,11 @@ private fun sendMode(context: android.content.Context, mode: Int, scene: Int = 0
 }
 
 @Composable
-private fun BatteryIndicator(battery: Int?, charging: Boolean, connected: Boolean, modifier: Modifier = Modifier) {
-    val batteryColor = when {
-        !connected -> MaterialTheme.colorScheme.outline
-        battery != null && battery <= 15 -> Color(0xFFFF453A)
-        charging -> Color(0xFF30D158)
-        else -> MaterialTheme.colorScheme.onBackground
+private fun BatteryIndicator(battery: Int?, connected: Boolean, modifier: Modifier = Modifier) {
+    val indicatorColor = when {
+        !connected || battery == null -> MaterialTheme.colorScheme.outline
+        battery <= 15 -> Color(0xFFFF3B30)
+        else -> Color(0xFF30D158)
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         val trackColor = MaterialTheme.colorScheme.outlineVariant
@@ -1946,9 +1945,9 @@ private fun BatteryIndicator(battery: Int?, charging: Boolean, connected: Boolea
             val ring = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
             if (connected) drawArc(Color.Black.copy(alpha = .3f), 135f, 270f, false, style = outline)
             drawArc(trackColor, 135f, 270f, false, style = ring)
-            if (connected && battery != null) drawArc(batteryColor, 135f, 270f * battery / 100f, false, style = ring)
+            if (connected && battery != null) drawArc(indicatorColor, 135f, 270f * battery / 100f, false, style = ring)
         }
-        if (connected) Text(battery?.let { "$it%" } ?: "—", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = batteryColor, textAlign = TextAlign.Center)
+        if (connected) Text(battery?.let { "$it%" } ?: "—", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
     }
 }
 

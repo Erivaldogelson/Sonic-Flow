@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "com.sonicflow"
     compileSdk = 36
-    defaultConfig { applicationId = "com.sonicflow"; minSdk = 26; targetSdk = 36; versionCode = 36; versionName = "1.1.34" }
+    defaultConfig { applicationId = "com.sonicflow"; minSdk = 26; targetSdk = 36; versionCode = 37; versionName = "1.1.35" }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

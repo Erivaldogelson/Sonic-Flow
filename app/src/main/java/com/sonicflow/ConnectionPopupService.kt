@@ -144,6 +144,10 @@ class ConnectionPopupService : Service() {
         }
         when (intent?.action) {
             ACTION_SCAN -> controller.connectKnownOrScan()
+            ACTION_ENSURE_CONNECTION -> {
+                removePopup()
+                controller.ensureConnected()
+            }
             ACTION_SELECT_DEVICE -> controller.selectDevice(intent.getStringExtra("address").orEmpty())
             ACTION_FORGET_DEVICE -> controller.forgetDevice()
             ACTION_SET_MODE -> controller.setNoiseMode(intent.getIntExtra("mode", 2), intent.getIntExtra("scene", 0), intent.getIntExtra("strength", 0))
@@ -510,6 +514,7 @@ class ConnectionPopupService : Service() {
     companion object {
         const val ACTION_STOP = "com.sonicflow.action.STOP_POPUP_SERVICE"
         const val ACTION_SCAN = "com.sonicflow.action.SCAN"
+        const val ACTION_ENSURE_CONNECTION = "com.sonicflow.action.ENSURE_CONNECTION"
         const val ACTION_SELECT_DEVICE = "com.sonicflow.action.SELECT_DEVICE"
         const val ACTION_FORGET_DEVICE = "com.sonicflow.action.FORGET_DEVICE"
         const val ACTION_SET_MODE = "com.sonicflow.action.SET_MODE"

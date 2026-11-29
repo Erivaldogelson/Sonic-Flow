@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.35 (Android) — 2026-11-28
+
+- Reconexão automática ao QCY H3 continua em segundo plano com tentativas espaçadas enquanto o aparelho estiver configurado.
+- Ao retornar ao app, o serviço verifica se precisa retomar a conexão.
+- O arco do indicador de bateria fica verde entre 16% e 100% e vermelho entre 0% e 15%; a porcentagem mantém a cor do tema.
+
 ## 1.1.34 (Android) / 2.0.36 (Windows) — 2026-11-27
 
 - Android: onboarding e emparelhamento do QCY H3, remapeamento de botões, nome enviado ao fone e controles ANC/Modo Gamer.
