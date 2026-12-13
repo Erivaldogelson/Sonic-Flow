@@ -8,6 +8,7 @@ using Windows.Storage;
 using Windows.Storage.Streams;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -26,7 +27,9 @@ public sealed record HeadphoneState(
     int AncStrength = 2,
     bool? GameMode = null,
     bool ViaAndroidBridge = false,
-    Dictionary<int, int>? ButtonMappings = null);
+    Dictionary<int, int>? ButtonMappings = null,
+    bool IsGattPaused = false,
+    bool AutoReconnectEnabled = true);
 
 /// <summary>Windows BLE transport for QCY H3 and its JieLi RCSP control protocol.</summary>
 public sealed class QcyBleController : IDisposable
@@ -43,6 +46,8 @@ public sealed class QcyBleController : IDisposable
     private const string SavedBleAddressKey = "QcyH3BleAddress";
     private const string SavedBleAddressTypeKey = "QcyH3BleAddressType";
     private const string DisplayNameSetting = "QcyH3DisplayName";
+    private const string GattPausedSetting = "QcyH3GattPaused";
+    private const string AutoReconnectSetting = "QcyH3AutoReconnect";
 
     private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -89,10 +94,20 @@ public sealed class QcyBleController : IDisposable
     public HeadphoneState State => _state;
     public string CustomDisplayName => ApplicationData.Current.LocalSettings.Values[DisplayNameSetting] as string ?? string.Empty;
 
+    public bool IsGattPaused => ApplicationData.Current.LocalSettings.Values[GattPausedSetting] is bool paused && paused;
+    public bool AutoReconnectEnabled => ApplicationData.Current.LocalSettings.Values[AutoReconnectSetting] is not bool enabled || enabled;
+
     public void StartAutoConnect()
     {
         if (_disposed)
             return;
+        if (IsGattPaused)
+        {
+            Publish(new HeadphoneState(IsAudioConnected: _state.IsAudioConnected, DeviceName: _state.DeviceName,
+                Status: "Fone liberado para outro aparelho", IsGattPaused: true, AutoReconnectEnabled: AutoReconnectEnabled));
+            return;
+        }
+        if (!AutoReconnectEnabled) return;
 
         _ = StartAutoConnectAsync();
     }
@@ -101,7 +116,7 @@ public sealed class QcyBleController : IDisposable
     {
         // Give Android's local Wi-Fi bridge first chance; only one app should own the H3 GATT link.
         await Task.Delay(2200);
-        if (_bridgeSeen || _bridgeActive || _disposed)
+        if (_bridgeSeen || _bridgeActive || _disposed || IsGattPaused || !AutoReconnectEnabled)
             return;
         try
         {
@@ -141,7 +156,7 @@ public sealed class QcyBleController : IDisposable
 
     public void StartBridgeMonitoring()
     {
-        if (_disposed || _bridgeCancellation is not null)
+        if (_disposed || IsGattPaused || !AutoReconnectEnabled || _bridgeCancellation is not null)
             return;
         _bridgeCancellation = new CancellationTokenSource();
         _ = DiscoverBridgeAsync(_bridgeCancellation.Token);
@@ -434,7 +449,7 @@ public sealed class QcyBleController : IDisposable
 
     public async Task ScanAsync()
     {
-        if (_disposed || _state.IsSearching || _state.IsConnected)
+        if (_disposed || IsGattPaused || _state.IsSearching || _state.IsConnected)
             return;
         if (_bridgeSeen)
         {
@@ -770,6 +785,8 @@ public sealed class QcyBleController : IDisposable
             _scanCancellation?.Cancel();
             Publish(_state with { IsSearching = false, IsConnected = true, Status = $"Conectado a {device.Name}" , DeviceName = string.IsNullOrWhiteSpace(device.Name) ? advertisedName : device.Name });
             _relaxedClassicAddressMatch = false;
+            if (!string.IsNullOrWhiteSpace(CustomDisplayName))
+                await SendDeviceNameAsync(CustomDisplayName);
             await RequestNoiseModeAsync();
             await RequestBatteryAsync();
             if (_state.Battery is null)
@@ -811,18 +828,83 @@ public sealed class QcyBleController : IDisposable
         Publish(new HeadphoneState(IsAudioConnected: _state.IsAudioConnected, DeviceName: _state.DeviceName, Status: "Desconectado pelo usuário"));
     }
 
+    public void ReleaseGattHere()
+    {
+        ApplicationData.Current.LocalSettings.Values[GattPausedSetting] = true;
+        _userDisconnected = true;
+        _scanCancellation?.Cancel();
+        StopWatcher();
+        _bridgeCancellation?.Cancel();
+        _bridgeClient?.Dispose();
+        _bridgeClient = null;
+        _bridgeActive = false;
+        ReleaseConnection();
+        Publish(new HeadphoneState(IsAudioConnected: _state.IsAudioConnected, DeviceName: _state.DeviceName,
+            Status: "Fone liberado para outro aparelho", IsGattPaused: true, AutoReconnectEnabled: AutoReconnectEnabled));
+    }
+
+    public void ResumeGattHere()
+    {
+        ApplicationData.Current.LocalSettings.Values[GattPausedSetting] = false;
+        _userDisconnected = false;
+        Publish(_state with { IsSearching = true, IsConnected = false, IsGattPaused = false, Status = "Conectando ao QCY H3…" });
+        _ = ScanAsync();
+    }
+
+    public void SetAutoReconnectEnabled(bool enabled)
+    {
+        ApplicationData.Current.LocalSettings.Values[AutoReconnectSetting] = enabled;
+        if (!enabled)
+        {
+            _userDisconnected = true;
+            _scanCancellation?.Cancel();
+            StopWatcher();
+            if (!_state.IsConnected) Publish(_state with { IsSearching = false, Status = "Reconexão automática desativada", AutoReconnectEnabled = false });
+        }
+        else if (!IsGattPaused)
+        {
+            _userDisconnected = false;
+            StartAutoConnect();
+        }
+        Publish(_state with { AutoReconnectEnabled = enabled });
+    }
+
     public void SetCustomDisplayName(string value)
     {
         var name = value.Trim();
+        if (Encoding.UTF8.GetByteCount(name) > 31)
+        {
+            Publish(_state with { Status = "O nome do fone pode ter até 31 bytes em UTF-8." });
+            return;
+        }
         ApplicationData.Current.LocalSettings.Values[DisplayNameSetting] = name;
         if (_bridgeActive)
             _ = SendBridgeCommandAsync(new JsonObject { ["type"] = "rename", ["name"] = name });
+        else if (_state.IsConnected && name.Length > 0)
+            _ = SendDeviceNameAsync(name);
         Publish(_state with { DeviceName = name.Length == 0 ? "QCY H3" : name });
+    }
+
+    private async Task SendDeviceNameAsync(string name)
+    {
+        var encoded = Encoding.UTF8.GetBytes(name.Trim());
+        if (encoded.Length is 0 or > 31 || !_state.IsConnected)
+            return;
+
+        // Same JieLi RCSP device-name attribute write used by the Android app:
+        // attribute 1, followed by the UTF-8 bytes of the new name.
+        await SendRcspAsync(0xC0, [(byte)(encoded.Length + 1), 1, .. encoded]);
+        Publish(_state with { DeviceName = name.Trim(), Status = "Nome enviado ao QCY H3" });
+        await Task.Delay(500);
+        if (_state.IsConnected)
+            await SendRcspAsync(0xC1, [0, 0, 0, 2]);
     }
 
     private async Task HandleDisconnectAsync()
     {
         await Task.Delay(300);
+        if (_userDisconnected || IsGattPaused || !AutoReconnectEnabled)
+            return;
         if (_device?.ConnectionStatus == BluetoothConnectionStatus.Disconnected)
         {
             if (_userDisconnected)
@@ -1049,6 +1131,12 @@ public sealed class QcyBleController : IDisposable
             var type = bytes[offset + 1];
             var valueLength = length - 1;
             if (type == 0 && valueLength > 0) UpdateBattery(bytes[offset + 2]);
+            else if (type == 1 && valueLength > 0)
+            {
+                var confirmedName = Encoding.UTF8.GetString(bytes, offset + 2, valueLength).Split('\0')[0].Trim();
+                if (confirmedName.Length > 0)
+                    Publish(_state with { DeviceName = confirmedName });
+            }
             else if (type == 5 && valueLength > 0) Publish(_state with { GameMode = bytes[offset + 2] == 2 });
             else if (type == 2 && valueLength >= 3)
             {

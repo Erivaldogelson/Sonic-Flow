@@ -22,6 +22,10 @@ import android.os.Looper
 import android.os.Process
 import android.provider.Settings
 import android.app.usage.UsageStatsManager
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.ImageView
@@ -102,6 +106,7 @@ class ConnectionPopupService : Service() {
             } else if (action == BluetoothDevice.ACTION_ACL_DISCONNECTED) {
                 prefs.edit().putBoolean("qcy_connected_here", false).putBoolean("qcy_audio_playing", false)
                     .putBoolean("qcy_audio_stop_pending", false).putBoolean("qcy_audio_handoff_pending", false).apply()
+                if (lastConnected) saveLastKnownHeadphoneLocation(displayName)
                 lastConnected = false
             }
         }
@@ -117,6 +122,7 @@ class ConnectionPopupService : Service() {
         }
         try { ContextCompat.registerReceiver(this, aclReceiver, aclFilter, ContextCompat.RECEIVER_EXPORTED) } catch (_: SecurityException) { }
         controller = QcyBleController(this, onState = { state ->
+            val wasConnected = lastConnected
             latestState = state
             publishState(state)
             updateLiveNotification(state)
@@ -129,7 +135,12 @@ class ConnectionPopupService : Service() {
             }
             if (state.connected) updatePopupBattery(state.battery, state.charging)
             if (state.connected) lastConnected = true
-            else if (!state.searching) lastConnected = false
+            else if (wasConnected) {
+                saveLastKnownHeadphoneLocation(state.deviceName)
+                lastConnected = false
+            } else if (!state.searching) {
+                lastConnected = false
+            }
         }, onButtonMappingResult = { eventId, action, success ->
             sendBroadcast(Intent(ACTION_BUTTON_MAPPING_RESULT).setPackage(packageName)
                 .putExtra("eventId", eventId).putExtra("action", action).putExtra("success", success))
@@ -138,20 +149,73 @@ class ConnectionPopupService : Service() {
         handler.post(autoGameModeMonitor)
     }
 
+    private fun saveLastKnownHeadphoneLocation(deviceName: String) {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return // Keep the previous saved location if permission is unavailable.
+        val manager = getSystemService(LOCATION_SERVICE) as? LocationManager ?: return
+        val latestCached = try {
+            manager.getProviders(true).mapNotNull { provider -> manager.getLastKnownLocation(provider) }.maxByOrNull { it.time }
+        } catch (_: SecurityException) { null }
+        val provider = try {
+            manager.getProviders(true).maxByOrNull { name -> manager.getLastKnownLocation(name)?.time ?: Long.MIN_VALUE }
+        } catch (_: SecurityException) { null } ?: return
+        val name = deviceName.ifBlank { "QCY H3" }
+        val fallback = latestCached?.takeIf { System.currentTimeMillis() - it.time <= 120_000L }
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                manager.getCurrentLocation(provider, null, mainExecutor) { current ->
+                    (current ?: fallback)?.let { LastHeadphoneLocationStore.save(this, it, name) }
+                }
+            } catch (_: SecurityException) { fallback?.let { LastHeadphoneLocationStore.save(this, it, name) } }
+        } else {
+            @Suppress("DEPRECATION")
+            val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val listener = object : android.location.LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    if (completed.compareAndSet(false, true)) {
+                        manager.removeUpdates(this)
+                        LastHeadphoneLocationStore.save(this@ConnectionPopupService, location, name)
+                    }
+                }
+                @Suppress("DEPRECATION") override fun onStatusChanged(providerName: String?, status: Int, extras: android.os.Bundle?) = Unit
+                override fun onProviderEnabled(providerName: String) = Unit
+                override fun onProviderDisabled(providerName: String) = Unit
+            }
+            try {
+                @Suppress("DEPRECATION")
+                manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+                handler.postDelayed({
+                    if (completed.compareAndSet(false, true)) {
+                        manager.removeUpdates(listener)
+                        fallback?.let { LastHeadphoneLocationStore.save(this, it, name) }
+                    }
+                }, 8_000L)
+            } catch (_: SecurityException) { fallback?.let { LastHeadphoneLocationStore.save(this, it, name) } }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopSelf(); return START_NOT_STICKY
         }
         when (intent?.action) {
             ACTION_SCAN -> controller.connectKnownOrScan()
+            ACTION_RELEASE_GATT -> controller.releaseGatt()
+            ACTION_RESUME_GATT -> controller.resumeGatt()
+            ACTION_SET_AUTO_RECONNECT -> controller.setAutoReconnectEnabled(intent.getBooleanExtra("enabled", true))
             ACTION_ENSURE_CONNECTION -> {
                 removePopup()
                 controller.ensureConnected()
             }
             ACTION_SELECT_DEVICE -> controller.selectDevice(intent.getStringExtra("address").orEmpty())
             ACTION_FORGET_DEVICE -> controller.forgetDevice()
+            ACTION_START_RSSI -> controller.startRssiMonitoring()
+            ACTION_STOP_RSSI -> controller.stopRssiMonitoring()
             ACTION_SET_MODE -> controller.setNoiseMode(intent.getIntExtra("mode", 2), intent.getIntExtra("scene", 0), intent.getIntExtra("strength", 0))
             ACTION_SET_GAME_MODE -> controller.setGameMode(intent.getBooleanExtra("enabled", false))
+            ACTION_SET_AUTO_POWER_OFF -> controller.setAutoPowerOff(intent.getIntExtra("minutes", 0))
+            ACTION_READ_AUTO_POWER_OFF -> controller.readAutoPowerOff()
             ACTION_SET_BUTTON_MAPPING -> {
                 controller.setButtonMapping(intent.getIntExtra("eventId", -1), intent.getIntExtra("action", -1))
             }
@@ -170,7 +234,10 @@ class ConnectionPopupService : Service() {
             .putExtra("message", state.message).putExtra("battery", state.battery ?: -1)
             .putExtra("charging", state.charging).putExtra("ancMode", state.ancMode ?: -1)
             .putExtra("ancScene", state.ancScene).putExtra("ancStrength", state.ancStrength)
+            .putExtra("rssiDbm", state.rssiDbm ?: Int.MIN_VALUE).putExtra("rssiSampleTimestampMillis", state.rssiSampleTimestampMillis)
             .putExtra("gameMode", state.gameMode?.let { if (it) 1 else 0 } ?: -1).putExtra("deviceName", state.deviceName)
+            .putExtra("autoPowerOffMinutes", state.autoPowerOffMinutes ?: -1)
+            .putExtra("gattPaused", state.gattPaused)
             .putExtra("buttonMappings", state.buttonMappings.flatMap { listOf(it.key, it.value) }.toIntArray())
             .putExtra("displayName", getSharedPreferences("sonicflow", MODE_PRIVATE).getString("popup_display_name", "")?.trim().orEmpty().ifBlank { state.deviceName }))
     }
@@ -514,15 +581,23 @@ class ConnectionPopupService : Service() {
     companion object {
         const val ACTION_STOP = "com.sonicflow.action.STOP_POPUP_SERVICE"
         const val ACTION_SCAN = "com.sonicflow.action.SCAN"
+        const val ACTION_RELEASE_GATT = "com.sonicflow.action.RELEASE_GATT"
+        const val ACTION_RESUME_GATT = "com.sonicflow.action.RESUME_GATT"
+        const val ACTION_SET_AUTO_RECONNECT = "com.sonicflow.action.SET_AUTO_RECONNECT"
         const val ACTION_ENSURE_CONNECTION = "com.sonicflow.action.ENSURE_CONNECTION"
         const val ACTION_SELECT_DEVICE = "com.sonicflow.action.SELECT_DEVICE"
         const val ACTION_FORGET_DEVICE = "com.sonicflow.action.FORGET_DEVICE"
         const val ACTION_SET_MODE = "com.sonicflow.action.SET_MODE"
         const val ACTION_SET_GAME_MODE = "com.sonicflow.action.SET_GAME_MODE"
+        const val ACTION_SET_AUTO_POWER_OFF = "com.sonicflow.action.SET_AUTO_POWER_OFF"
+        const val ACTION_READ_AUTO_POWER_OFF = "com.sonicflow.action.READ_AUTO_POWER_OFF"
         const val ACTION_SET_BUTTON_MAPPING = "com.sonicflow.action.SET_BUTTON_MAPPING"
         const val ACTION_BUTTON_MAPPING_RESULT = "com.sonicflow.action.BUTTON_MAPPING_RESULT"
         const val ACTION_RENAME_DEVICE = "com.sonicflow.action.RENAME_DEVICE"
         const val ACTION_GET_STATE = "com.sonicflow.action.GET_STATE"
+        const val ACTION_START_RSSI = "com.sonicflow.action.START_RSSI"
+        const val ACTION_STOP_RSSI = "com.sonicflow.action.STOP_RSSI"
+        const val ACTION_LOCATION_SAVED = "com.sonicflow.action.LOCATION_SAVED"
         const val ACTION_HIDE_POPUP = "com.sonicflow.action.HIDE_POPUP"
         const val ACTION_STATE = "com.sonicflow.action.STATE"
         const val ACTION_REFRESH_LIVE_NOTIFICATION = "com.sonicflow.action.REFRESH_LIVE_NOTIFICATION"

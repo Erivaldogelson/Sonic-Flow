@@ -1,6 +1,7 @@
 package com.sonicflow
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -20,6 +21,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import java.util.UUID
 import java.util.ArrayDeque
@@ -44,7 +46,11 @@ internal class QcyBleController(
         val ancStrength: Int = 2,
         val deviceName: String = "QCY H3",
         val gameMode: Boolean? = null,
-        val buttonMappings: Map<Int, Int> = emptyMap()
+        val buttonMappings: Map<Int, Int> = emptyMap(),
+        val autoPowerOffMinutes: Int? = null,
+        val rssiDbm: Int? = null,
+        val rssiSampleTimestampMillis: Long = 0L,
+        val gattPaused: Boolean = false
     )
 
     private var state = State()
@@ -60,6 +66,9 @@ internal class QcyBleController(
     @Volatile private var bleAdvertisementSummary = ""
     @Volatile private var lastGattFailure: String? = null
     private var gatt: BluetoothGatt? = null
+    private var releaseGattPending: BluetoothGatt? = null
+    private var rssiMonitoring = false
+    private val rssiPoll = Runnable { readRssiNow() }
     private var connecting = false
     private var directConnectionFallback = false
     private var monitoringConnections = false
@@ -142,6 +151,10 @@ internal class QcyBleController(
 
     private fun scheduleReconnect() {
         handler.removeCallbacks(reconnectRunnable)
+        if (isGattPaused() || !isAutoReconnectEnabled()) {
+            autoReconnectPending = false
+            return
+        }
         if (!hasConfiguredDevice()) {
             autoReconnectPending = false
             closeGatt()
@@ -164,7 +177,7 @@ internal class QcyBleController(
         }
         return try {
             val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
-            adapter?.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+            adapter?.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothAdapter.STATE_CONNECTED
         } catch (_: SecurityException) { false }
     }
 
@@ -266,6 +279,8 @@ internal class QcyBleController(
     }
 
     fun startAutoConnect() {
+        if (isGattPaused()) { update(state.copy(searching = false, connected = false, gattPaused = true, message = "Fone liberado para outro aparelho")); return }
+        if (!isAutoReconnectEnabled()) return
         if (Build.VERSION.SDK_INT >= 31 && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
             update(state.copy(message = "Permissão de conexão Bluetooth necessária")); return
         }
@@ -278,6 +293,7 @@ internal class QcyBleController(
 
     /** Recheck the stored headset when the app returns to the foreground. */
     fun ensureConnected() {
+        if (isGattPaused() || !isAutoReconnectEnabled()) return
         if (!hasConfiguredDevice() || state.connected || connecting || state.searching) return
         reconnectAttempts = 0
         triedSavedBleAddress = false
@@ -285,8 +301,32 @@ internal class QcyBleController(
         connectKnownOrScanInternal()
     }
 
+    fun startRssiMonitoring() {
+        if (isGattPaused()) return
+        rssiMonitoring = true
+        handler.removeCallbacks(rssiPoll)
+        readRssiNow()
+    }
+
+    fun stopRssiMonitoring() {
+        rssiMonitoring = false
+        handler.removeCallbacks(rssiPoll)
+        if (state.rssiDbm != null) update(state.copy(rssiDbm = null))
+    }
+
+    private fun readRssiNow() {
+        if (!rssiMonitoring || !state.connected) return
+        val activeGatt = gatt ?: return
+        try {
+            if (!activeGatt.readRemoteRssi()) handler.postDelayed(rssiPoll, 900L)
+        } catch (_: SecurityException) {
+            handler.postDelayed(rssiPoll, 1_500L)
+        }
+    }
+
     /** Try the already paired/active H3 first; its A2DP address may differ from its BLE address. */
     fun connectKnownOrScan() {
+        if (isGattPaused()) return
         if (!hasConfiguredDevice()) {
             update(State(deviceName = "QCY H3", message = "Selecione um QCY H3 para conectar")); return
         }
@@ -298,6 +338,62 @@ internal class QcyBleController(
             lastGattFailure = null
         }
         connectKnownOrScanInternal()
+    }
+
+    fun releaseGatt() {
+        context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).edit().putBoolean("qcy_gatt_paused", true).apply()
+        autoReconnectPending = false
+        rssiMonitoring = false
+        handler.removeCallbacks(reconnectRunnable)
+        handler.removeCallbacks(rssiPoll)
+        handler.removeCallbacks(refreshDeviceState)
+        handler.removeCallbacks(scanTimeout)
+        handler.removeCallbacks(fallbackCandidateRunnable)
+        handler.removeCallbacks(gattSetupTimeout)
+        stopScan(null)
+        val activeGatt = gatt
+        connecting = false
+        writeQueue.clear(); buttonMappingFrames.clear(); pendingWrite = null; pendingButtonMappingResult = null
+        writing = false; writeRetryCount = 0; pendingButtonMappingVerification.clear()
+        releaseGattPending = activeGatt
+        update(state.copy(searching = false, connected = false, rssiDbm = null, gattPaused = true, message = "Fone liberado para outro aparelho"))
+        if (activeGatt == null) return
+        try { activeGatt.disconnect() } catch (_: SecurityException) { }
+        handler.postDelayed({ closeReleasedGatt(activeGatt) }, 3_000L)
+    }
+
+    fun resumeGatt() {
+        context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).edit().putBoolean("qcy_gatt_paused", false).apply()
+        releaseGattPending?.let(::closeReleasedGatt)
+        autoReconnectPending = false
+        reconnectAttempts = 0
+        update(state.copy(searching = true, connected = false, gattPaused = false, message = "Conectando ao QCY H3…"))
+        connectKnownOrScan()
+    }
+
+    fun setAutoReconnectEnabled(enabled: Boolean) {
+        context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).edit().putBoolean("qcy_auto_reconnect", enabled).apply()
+        if (!enabled) {
+            handler.removeCallbacks(reconnectRunnable)
+            autoReconnectPending = false
+            if (!state.connected) {
+                handler.removeCallbacks(gattSetupTimeout)
+                stopScan(null)
+                if (connecting) closeGatt()
+                update(state.copy(searching = false, connected = false, message = "Reconexão automática desativada"))
+            }
+        } else if (!isGattPaused() && !state.connected) connectKnownOrScan()
+    }
+
+    private fun isGattPaused() = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).getBoolean("qcy_gatt_paused", false)
+    private fun isAutoReconnectEnabled() = context.getSharedPreferences("sonicflow", Context.MODE_PRIVATE).getBoolean("qcy_auto_reconnect", true)
+
+    private fun closeReleasedGatt(target: BluetoothGatt) {
+        if (releaseGattPending !== target) return
+        try { target.close() } catch (_: SecurityException) { }
+        if (gatt === target) gatt = null
+        releaseGattPending = null
+        writeCharacteristic = null
     }
 
     /** Select one of the user's paired QCY devices and forget the previous BLE endpoint. */
@@ -349,6 +445,7 @@ internal class QcyBleController(
     }
 
     private fun connectKnownOrScanInternal() {
+        if (isGattPaused()) return
         if (!hasConfiguredDevice()) {
             update(State(deviceName = "QCY H3", message = "Selecione um QCY H3 para conectar")); return
         }
@@ -562,6 +659,7 @@ internal class QcyBleController(
     }
 
     private fun connect(device: BluetoothDevice, autoConnect: Boolean = false, tryBleFallback: Boolean = false) {
+        if (isGattPaused()) return
         if (Build.VERSION.SDK_INT >= 31 && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
             update(state.copy(message = "Permissão de conexão Bluetooth necessária")); return
         }
@@ -580,7 +678,16 @@ internal class QcyBleController(
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (g !== gatt) return
+            if (status == BluetoothGatt.GATT_SUCCESS && rssi in -127..20) {
+                update(state.copy(rssiDbm = rssi, rssiSampleTimestampMillis = SystemClock.elapsedRealtime()))
+            }
+            if (rssiMonitoring && state.connected) handler.postDelayed(rssiPoll, 500L)
+        }
+
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g === releaseGattPending && newState == BluetoothProfile.STATE_DISCONNECTED) { closeReleasedGatt(g); return }
             if (g !== gatt) { try { g.close() } catch (_: SecurityException) { }; return }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 lastGattFailure = "conexão recusada, status $status"
@@ -604,6 +711,7 @@ internal class QcyBleController(
                     }
                 } catch (_: SecurityException) { update(state.copy(message = "Permissão Bluetooth necessária")) }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (isGattPaused()) { closeGatt(); update(state.copy(searching = false, connected = false, gattPaused = true, message = "Fone liberado para outro aparelho")); return }
                 connecting = false
                 if (directConnectionFallback) fallbackToScan()
                 else {
@@ -727,6 +835,7 @@ internal class QcyBleController(
         requestBattery()
         requestGameMode()
         requestButtonMappings()
+        requestAutoPowerOff()
         applySavedButtonMappings()
         pendingDeviceName?.let { name ->
             pendingDeviceName = null
@@ -780,6 +889,30 @@ internal class QcyBleController(
         sendRcsp(0xC0, byteArrayOf(2, 5, if (enabled) 2.toByte() else 1.toByte()))
         update(state.copy(message = "Comando do Modo Gamer enviado"))
         handler.postDelayed({ requestGameMode() }, 500)
+    }
+
+    /** QCY H3 timer command (custom TLV 0x14); zero disables it. */
+    fun setAutoPowerOff(minutes: Int) {
+        if (minutes !in 0..AUTO_POWER_OFF_MAX_MINUTES) return
+        if (!AUTO_POWER_OFF_PROTOCOL_VERIFIED) {
+            update(state.copy(message = "Comando de desligamento por inatividade não validado; nenhum comando enviado"))
+            return
+        }
+        if (!state.connected) {
+            update(state.copy(message = "Conecte o QCY H3 para alterar o desligamento por inatividade"))
+            return
+        }
+        sendCustom(autoPowerOffSetPayload(minutes))
+        update(state.copy(message = "Desligamento por inatividade enviado ao QCY H3"))
+        handler.postDelayed({ if (state.connected) requestAutoPowerOff() }, 500)
+    }
+
+    fun readAutoPowerOff() {
+        if (!AUTO_POWER_OFF_PROTOCOL_VERIFIED) {
+            update(state.copy(message = "Leitura do desligamento por inatividade não validada"))
+            return
+        }
+        if (state.connected) requestAutoPowerOff()
     }
 
     fun renameDevice(name: String) {
@@ -845,6 +978,8 @@ internal class QcyBleController(
     private fun requestButtonMappings() = sendRcsp(0xC1, byteArrayOf(0, 0, 0, 4))
 
     private fun requestGameMode() = sendRcsp(0xC1, byteArrayOf(0, 0, 0, 0x20))
+
+    private fun requestAutoPowerOff() = sendCustom(autoPowerOffReadPayload())
 
     private fun requestItem(item: Int) = sendCustom(byteArrayOf(0xFE.toByte(), 0x01, item.toByte()))
 
@@ -963,6 +1098,8 @@ internal class QcyBleController(
             val value = bytes.copyOfRange(at + 2, at + 2 + size)
             if (item == 0x17 && value.size >= 3) {
                 update(state.copy(ancMode = value[0].toInt() and 0xFF, ancScene = value[1].toInt() and 0xFF, ancStrength = value[2].toInt() and 0xFF))
+            } else if (item == 0x14) {
+                parseAutoPowerOffMinutes(value)?.let { minutes -> update(state.copy(autoPowerOffMinutes = minutes)) }
             } else if (item == 0x2F && value.isNotEmpty()) updateBattery(value[0])
             at += 2 + size
         }
@@ -1024,9 +1161,13 @@ internal class QcyBleController(
     }
 
     private fun closeGatt() {
+        handler.removeCallbacks(rssiPoll)
+        if (state.rssiDbm != null) update(state.copy(rssiDbm = null))
         handler.removeCallbacks(refreshDeviceState)
         handler.removeCallbacks(gattSetupTimeout)
-        try { gatt?.disconnect(); gatt?.close() } catch (_: SecurityException) { }
+        val current = gatt
+        try { current?.disconnect() } catch (_: SecurityException) { }
+        try { current?.close() } catch (_: SecurityException) { }
         gatt = null; writeCharacteristic = null; writing = false; pendingWrite = null; pendingButtonMappingResult = null; writeRetryCount = 0; connecting = false; writeQueue.clear(); buttonMappingFrames.clear()
     }
 

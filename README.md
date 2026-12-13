@@ -50,7 +50,7 @@ Para instalar com ADB:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-O APK debug é assinado com a chave de depuração local. Para distribuição de produção, configure uma chave de release privada fora do repositório e use uma variante de release assinada.
+O APK de distribuição desta página é compilado como `debug` e usa a chave de depuração desta máquina. Para distribuição de produção com atualizações assinadas publicamente, configure uma chave de release privada fora do repositório.
 
 ## Permissões do Android
 
@@ -96,7 +96,7 @@ O app usa a internet para carregar a imagem oficial do headphone. Os links socia
 
 ## Releases
 
-Os APKs Android e os pacotes de instalação Windows são publicados como assets na página [Releases](https://github.com/Erivaldogelson/Sonic-Flow/releases). O APK é de depuração; no Windows, extraia o ZIP e execute `Install-SonicFlow.ps1` como administrador, conforme o `LEIA-ME.txt` incluído.
+Os APKs Android e o instalador Windows são publicados como assets na página [Releases](https://github.com/Erivaldogelson/Sonic-Flow/releases). No Android, baixe o APK e permita a instalação de apps dessa origem quando solicitado. No Windows, baixe e abra `SonicFlow-Setup.exe`; escolha o idioma na tela do instalador. O instalador registra o certificado de desenvolvimento do pacote no perfil atual do Windows e instala o app sem exigir PowerShell.
 
 ## Créditos
 

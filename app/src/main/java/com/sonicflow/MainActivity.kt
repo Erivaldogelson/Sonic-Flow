@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FindBeepPlayer.restoreDanglingVolume(this)
         enableEdgeToEdge()
         setContent {
             val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -162,13 +164,17 @@ private fun SonicFlowHome() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showHomeBackPreview by remember { mutableStateOf(false) }
     var showButtonsScreen by rememberSaveable { mutableStateOf(false) }
+    var showFindHeadphoneScreen by rememberSaveable { mutableStateOf(false) }
+    var showAutoPowerOffScreen by rememberSaveable { mutableStateOf(false) }
     var selectedPhysicalButton by rememberSaveable { mutableIntStateOf(7) }
     val screenScrollStates = remember {
         listOf(androidx.compose.foundation.ScrollState(0), androidx.compose.foundation.ScrollState(0), androidx.compose.foundation.ScrollState(0))
     }
     val pageScrollState = screenScrollStates[tab]
     val buttonsPageScrollState = rememberScrollState()
-    val activeScrollState = if (showButtonsScreen) buttonsPageScrollState else pageScrollState
+    val findPageScrollState = rememberScrollState()
+    val autoPowerOffScrollState = rememberScrollState()
+    val activeScrollState = when { showButtonsScreen -> buttonsPageScrollState; showFindHeadphoneScreen -> findPageScrollState; showAutoPowerOffScreen -> autoPowerOffScrollState; else -> pageScrollState }
     var navigationCollapsed by remember { mutableStateOf(false) }
     val navigationWidthFraction by animateFloatAsState(
         targetValue = if (navigationCollapsed) .66f else .80f,
@@ -185,6 +191,7 @@ private fun SonicFlowHome() {
         }
     }
     val preferences = remember(context) { context.getSharedPreferences("sonicflow", android.content.Context.MODE_PRIVATE) }
+    var autoReconnectEnabled by remember { mutableStateOf(preferences.getBoolean("qcy_auto_reconnect", true)) }
     val activityForWindow = context as? Activity
     val foldingFeatures by produceState(initialValue = emptyList<FoldingFeature>(), activityForWindow) {
         val activity = activityForWindow ?: return@produceState
@@ -230,8 +237,12 @@ private fun SonicFlowHome() {
         )
     }
     var selectedAncStrength by rememberSaveable { mutableIntStateOf(2) }
-    val permissionSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     var permissionCheckRevision by remember { mutableIntStateOf(0) }
+    var findLocationPermissionDenied by remember { mutableStateOf(false) }
+    val permissionSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        permissionCheckRevision++
+        findLocationPermissionDenied = result[Manifest.permission.ACCESS_BACKGROUND_LOCATION] == false
+    }
     DisposableEffect(context) {
         val activity = context as? MainActivity
         val observer = LifecycleEventObserver { _, event ->
@@ -246,6 +257,8 @@ private fun SonicFlowHome() {
     val backFromButtons = {
         showButtonsScreen = false
     }
+    val backFromFindHeadphone = { showFindHeadphoneScreen = false }
+    val backFromAutoPowerOff = { showAutoPowerOffScreen = false }
     val canReturnFromPairing = !preferences.getString("qcy_device_address", null).isNullOrBlank() ||
         !preferences.getString("qcy_classic_address", null).isNullOrBlank()
     val backFromPairing = {
@@ -258,17 +271,21 @@ private fun SonicFlowHome() {
         showHomeBackPreview = false
     }
     BackHandler(enabled = showButtonsScreen && Build.VERSION.SDK_INT < 33) { backFromButtons() }
+    BackHandler(enabled = showFindHeadphoneScreen && Build.VERSION.SDK_INT < 33) { backFromFindHeadphone() }
+    BackHandler(enabled = showAutoPowerOffScreen && Build.VERSION.SDK_INT < 33) { backFromAutoPowerOff() }
     BackHandler(enabled = showPairingScreen && Build.VERSION.SDK_INT < 33) { backFromPairing() }
-    BackHandler(enabled = !showButtonsScreen && !showPairingScreen && tab != 0 && Build.VERSION.SDK_INT < 33) { backFromTab() }
-    PredictiveBackHandler(enabled = (showButtonsScreen || (showPairingScreen && canReturnFromPairing) || (!showButtonsScreen && !showPairingScreen && tab != 0)) && Build.VERSION.SDK_INT >= 33) { progress ->
+    BackHandler(enabled = !showButtonsScreen && !showFindHeadphoneScreen && !showAutoPowerOffScreen && !showPairingScreen && tab != 0 && Build.VERSION.SDK_INT < 33) { backFromTab() }
+    PredictiveBackHandler(enabled = (showButtonsScreen || showFindHeadphoneScreen || showAutoPowerOffScreen || (showPairingScreen && canReturnFromPairing) || (!showButtonsScreen && !showFindHeadphoneScreen && !showAutoPowerOffScreen && !showPairingScreen && tab != 0)) && Build.VERSION.SDK_INT >= 33) { progress ->
         try {
             progress.collect {
                 buttonsBackDirection = if (it.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
                 predictiveBackProgress.snapTo(it.progress)
-                if (!showButtonsScreen && !showPairingScreen && tab != 0) showHomeBackPreview = true
+                if (!showButtonsScreen && !showFindHeadphoneScreen && !showAutoPowerOffScreen && !showPairingScreen && tab != 0) showHomeBackPreview = true
             }
             when {
                 showButtonsScreen -> backFromButtons()
+                showFindHeadphoneScreen -> backFromFindHeadphone()
+                showAutoPowerOffScreen -> backFromAutoPowerOff()
                 showPairingScreen -> backFromPairing()
                 else -> backFromTab()
             }
@@ -314,6 +331,10 @@ private fun SonicFlowHome() {
                     }
                     return
                 }
+                if (intent?.action == ConnectionPopupService.ACTION_LOCATION_SAVED) {
+                    permissionCheckRevision++
+                    return
+                }
                 if (intent?.action != ConnectionPopupService.ACTION_STATE) return
                 savedHeadphoneName = intent.getStringExtra("displayName").orEmpty()
                 bluetoothState = QcyBleController.State(
@@ -325,13 +346,18 @@ private fun SonicFlowHome() {
                     ancStrength = intent.getIntExtra("ancStrength", 2), deviceName = intent.getStringExtra("deviceName") ?: "QCY H3",
                     gameMode = intent.getIntExtra("gameMode", -1).takeIf { it >= 0 }?.let { it == 1 },
                     buttonMappings = intent.getIntArrayExtra("buttonMappings")?.toList()?.chunked(2)
-                        ?.filter { it.size == 2 }?.associate { it[0] to it[1] }.orEmpty()
+                        ?.filter { it.size == 2 }?.associate { it[0] to it[1] }.orEmpty(),
+                    autoPowerOffMinutes = intent.getIntExtra("autoPowerOffMinutes", -1).takeIf { it >= 0 },
+                    rssiDbm = intent.getIntExtra("rssiDbm", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                    rssiSampleTimestampMillis = intent.getLongExtra("rssiSampleTimestampMillis", 0L),
+                    gattPaused = intent.getBooleanExtra("gattPaused", false)
                 )
             }
         }
         val filter = IntentFilter().apply {
             addAction(ConnectionPopupService.ACTION_STATE)
             addAction(ConnectionPopupService.ACTION_BUTTON_MAPPING_RESULT)
+            addAction(ConnectionPopupService.ACTION_LOCATION_SAVED)
         }
         ContextCompat.registerReceiver(context, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         val canReadBluetoothState = Build.VERSION.SDK_INT < 31 ||
@@ -342,11 +368,16 @@ private fun SonicFlowHome() {
         onDispose { try { context.unregisterReceiver(stateReceiver) } catch (_: IllegalArgumentException) { } }
     }
 
+    // On Android 12+, Nearby devices permissions are sufficient for BLE discovery
+    // and connection. Location remains a separate, optional permission for the map.
     val permissions = if (Build.VERSION.SDK_INT >= 31) {
-        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION)
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
     } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         permissionCheckRevision++
+        if (result.containsKey(Manifest.permission.ACCESS_FINE_LOCATION) || result.containsKey(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            findLocationPermissionDenied = result[Manifest.permission.ACCESS_FINE_LOCATION] != true && result[Manifest.permission.ACCESS_COARSE_LOCATION] != true
+        }
         if (result.values.all { it }) {
             val configured = !preferences.getString("qcy_device_address", null).isNullOrBlank() || !preferences.getString("qcy_classic_address", null).isNullOrBlank()
             if (configured) ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_SCAN))
@@ -417,6 +448,20 @@ private fun SonicFlowHome() {
             Box(Modifier.fillMaxSize()) {
             Column(Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxWidth().fillMaxHeight().verticalScroll(destinationScrollState).padding(horizontal = themeTokens.horizontalPadding).padding(top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()), verticalArrangement = Arrangement.spacedBy(themeTokens.sectionSpacing)) {
                 ScreenHeader(tx("Ajustes"))
+                Card(shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tx("Reconectar automaticamente"), fontWeight = FontWeight.SemiBold)
+                            Text(tx("Conectar ao QCY H3 quando estiver disponível"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = autoReconnectEnabled, onCheckedChange = { enabled ->
+                            autoReconnectEnabled = enabled
+                            preferences.edit().putBoolean("qcy_auto_reconnect", enabled).apply()
+                            if (!bluetoothState.gattPaused) ContextCompat.startForegroundService(context,
+                                Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_SET_AUTO_RECONNECT).putExtra("enabled", enabled))
+                        })
+                    }
+                }
                 Surface(
                     onClick = {
                         headphoneNameOriginal = savedHeadphoneName.ifBlank { bluetoothState.deviceName }
@@ -448,18 +493,18 @@ private fun SonicFlowHome() {
                             Text(tx("QCY H3"), fontWeight = FontWeight.SemiBold)
                             Text(tx("Remover as informações deste fone do SonicFlow."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton(onClick = { showForgetConfirmation = true }) { Text(tx("Esquecer"), color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = { showForgetConfirmation = true }, modifier = Modifier.expandOnPress()) { Text(tx("Esquecer"), color = MaterialTheme.colorScheme.error) }
                     }
                 }
                 Text(tx("Idioma"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
-                Card(onClick = { showLanguagePicker = true }, shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                Card(onClick = { showLanguagePicker = true }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Language, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) { Text(tx("Idioma"), fontWeight = FontWeight.SemiBold); Text(SonicLocale.languages.first { it.id == chosenLanguage }.let { if (it.id == "system") tx("Idioma do sistema") else it.label }, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) }
                         Icon(Icons.Rounded.ChevronRight, null)
                     }
                 }
-                Card(onClick = { showPermissions = true }, shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                Card(onClick = { showPermissions = true }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
@@ -467,7 +512,7 @@ private fun SonicFlowHome() {
                         Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Card(onClick = { showFirmwareInfo = true }, shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                Card(onClick = { showFirmwareInfo = true }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
@@ -478,7 +523,7 @@ private fun SonicFlowHome() {
                         Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Card(onClick = { showAboutMe = true }, shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                Card(onClick = { showAboutMe = true }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
@@ -511,7 +556,7 @@ private fun SonicFlowHome() {
                         DropdownMenu(expanded = showHeadphoneActions, onDismissRequest = { showHeadphoneActions = false }) {
                             DropdownMenuItem(
                                 text = { Text(tx(if (bluetoothState.connected) "Reconectar" else "Conectar")) },
-                                leadingIcon = { Icon(Icons.Rounded.BluetoothSearching, null) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.BluetoothSearching, null) },
                                 onClick = {
                                     showHeadphoneActions = false
                                     val configured = !preferences.getString("qcy_device_address", null).isNullOrBlank() || !preferences.getString("qcy_classic_address", null).isNullOrBlank()
@@ -533,6 +578,31 @@ private fun SonicFlowHome() {
                                 leadingIcon = { Icon(Icons.Rounded.Devices, null) },
                                 onClick = { showHeadphoneActions = false; showDeviceManager = true }
                             )
+                            DropdownMenuItem(
+                                text = { Text(tx(if (bluetoothState.gattPaused) "Conectar aqui" else "Liberar fone")) },
+                                leadingIcon = { Icon(if (bluetoothState.gattPaused) Icons.AutoMirrored.Rounded.BluetoothSearching else Icons.Rounded.BluetoothDisabled, null) },
+                                onClick = {
+                                    showHeadphoneActions = false
+                                    val action = if (bluetoothState.gattPaused) ConnectionPopupService.ACTION_RESUME_GATT else ConnectionPopupService.ACTION_RELEASE_GATT
+                                    if (action == ConnectionPopupService.ACTION_RELEASE_GATT) preferences.edit().putBoolean("qcy_gatt_paused", true).apply()
+                                    if (action == ConnectionPopupService.ACTION_RESUME_GATT && permissions.any { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }) permissionLauncher.launch(permissions)
+                                    else ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java).setAction(action))
+                                }
+                            )
+                        }
+                    }
+                }
+                if (bluetoothState.gattPaused) {
+                    Card(shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(tx("Fone liberado para outro aparelho"), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Text(tx("O Bluetooth e o áudio continuam ativos."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                            TextButton(onClick = {
+                                if (permissions.any { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }) permissionLauncher.launch(permissions)
+                                else ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_RESUME_GATT))
+                            }) { Text(tx("Conectar aqui")) }
                         }
                     }
                 }
@@ -625,14 +695,28 @@ private fun SonicFlowHome() {
                         }
                     }
                 }
-                Card(onClick = { tab = 1 }, shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                Card(onClick = { showFindHeadphoneScreen = true }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                    Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.LocationSearching, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) { Text(tx("Encontrar fone"), fontWeight = FontWeight.SemiBold); Text(tx("Mapa e proximidade do QCY H3"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Card(onClick = { showAutoPowerOffScreen = true }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                    Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) { Text(tx("Desligamento por inatividade"), fontWeight = FontWeight.SemiBold); Text(tx("Defina após quantos minutos sem uso o QCY H3 desligará."), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Card(onClick = { tab = 1 }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Equalizer, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) { Text(tx("Equalizador"), fontWeight = FontWeight.SemiBold); Text(tx("Ajuste o som"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Card(onClick = { showButtonsScreen = true; selectedPhysicalButton = 7 }, shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
+                Card(onClick = { showButtonsScreen = true; selectedPhysicalButton = 7 }, modifier = Modifier.expandOnPress(), shape = RoundedCornerShape(themeTokens.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = themeTokens.groupedSurface)) {
                     Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.TouchApp, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) { Text(tx("Botões"), fontWeight = FontWeight.SemiBold); Text(tx("Personalize os botões do QCY H3"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -692,7 +776,7 @@ private fun SonicFlowHome() {
             listOf(Icons.Rounded.Headphones to tx("Fones"), Icons.Rounded.Equalizer to tx("Som"), Icons.Rounded.Settings to tx("Ajustes")).forEachIndexed { index, item ->
                 BottomNavPill(item.first, item.second, selected = tab == index, compact = navigationCollapsed, modifier = Modifier.weight(1f)) {
                     tab = index
-                    if (index != 0) showButtonsScreen = false
+                    if (index != 0) { showButtonsScreen = false; showFindHeadphoneScreen = false; showAutoPowerOffScreen = false }
                 }
             }
         }
@@ -737,6 +821,46 @@ private fun SonicFlowHome() {
               }
           )
       }
+      if (showFindHeadphoneScreen) {
+          val locationGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+              ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+          val backgroundLocationGranted = Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+          FindHeadphoneScreen(
+              modifier = appPaneModifier.predictiveBackLayer(predictiveBackProgress.value.coerceIn(0f, 1f), buttonsBackDirection),
+              scrollState = findPageScrollState,
+              permissionRevision = permissionCheckRevision,
+              connected = bluetoothState.connected,
+              rssiDbm = bluetoothState.rssiDbm,
+              rssiSampleTimestampMillis = bluetoothState.rssiSampleTimestampMillis,
+              deviceName = bluetoothState.deviceName,
+              initialNearby = bluetoothState.connected,
+              locationPermissionGranted = locationGranted && backgroundLocationGranted,
+              locationPermissionDenied = findLocationPermissionDenied,
+              onBack = backFromFindHeadphone,
+              onStartRssi = { context.startService(Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_START_RSSI)) },
+              onStopRssi = { context.startService(Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_STOP_RSSI)) },
+              onReconnect = { ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_ENSURE_CONNECTION)) },
+              onRequestLocation = {
+                  if (!locationGranted) permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                  else if (Build.VERSION.SDK_INT >= 29 && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) permissionSettingsLauncher.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+              },
+              onOpenAppSettings = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) },
+              tx = ::tx
+          )
+      }
+      if (showAutoPowerOffScreen) {
+          AutoPowerOffScreen(
+              modifier = appPaneModifier.predictiveBackLayer(predictiveBackProgress.value.coerceIn(0f, 1f), buttonsBackDirection),
+              scrollState = autoPowerOffScrollState,
+              connected = bluetoothState.connected,
+              minutesOnDevice = bluetoothState.autoPowerOffMinutes,
+              onBack = backFromAutoPowerOff,
+              onRead = { ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_READ_AUTO_POWER_OFF)) },
+              onApply = { minutes -> ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java)
+                  .setAction(ConnectionPopupService.ACTION_SET_AUTO_POWER_OFF).putExtra("minutes", minutes)) },
+              tx = ::tx
+          )
+      }
       if (onboardingStage != 0 && onboardingStage != 3) {
           FirstRunFlowScreen(
               modifier = appPaneModifier,
@@ -745,6 +869,13 @@ private fun SonicFlowHome() {
               onNameChange = { onboardingName = it },
               liveNotificationsEnabled = liveNotificationsEnabled,
               materialYouLiveColor = materialYouLiveColor,
+              headphoneDisplayName = savedHeadphoneName.ifBlank { bluetoothState.deviceName },
+              headphoneCurrentMode = when {
+                  bluetoothState.ancMode == 1 && bluetoothState.ancScene == 5 -> tx("Adaptativo")
+                  bluetoothState.ancMode == 1 -> tx("Cancelamento de ruído")
+                  bluetoothState.ancMode == 3 -> tx("Transparência")
+                  else -> tx("Desligado")
+              },
               onLiveNotificationsChange = { enabled ->
                   liveNotificationsEnabled = enabled
                   preferences.edit().putBoolean("live_notifications", enabled).apply()
@@ -811,9 +942,9 @@ private fun SonicFlowHome() {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.qcymall.googleearphonesetup")))
                         }
                     }
-                }) { Text(tx("Abrir QCY")) }
+                }, modifier = Modifier.expandOnPress()) { Text(tx("Abrir QCY")) }
             },
-            dismissButton = { TextButton(onClick = { showFirmwareInfo = false }) { Text(tx("Cancelar")) } }
+            dismissButton = { TextButton(onClick = { showFirmwareInfo = false }, modifier = Modifier.expandOnPress()) { Text(tx("Cancelar")) } }
         )
     }
     if (showLanguagePicker) {
@@ -822,7 +953,7 @@ private fun SonicFlowHome() {
                 Text(tx("Escolher idioma"), modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 SonicLocale.languages.forEach { language ->
                     val label = if (language.id == "system") tx("Idioma do sistema") else language.label
-                    Surface(onClick = {
+                    Surface(modifier = Modifier.expandOnPress(), onClick = {
                         chosenLanguage = language.id
                         preferences.edit().putString("app_language", language.id).apply()
                         showLanguagePicker = false
@@ -903,7 +1034,7 @@ private fun SonicFlowHome() {
                                 } else {
                                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                                 }
-                            }, modifier = Modifier.align(Alignment.End)
+                            }, modifier = Modifier.expandOnPress().align(Alignment.End)
                         ) { Text(tx("Abrir configurações")) }
                     }
                 }
@@ -944,7 +1075,7 @@ private fun SonicFlowHome() {
                     shape = RoundedCornerShape(themeTokens.controlCornerRadius),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     trailingIcon = {
-                        if (headphoneNameDraft.isNotEmpty()) IconButton(onClick = { headphoneNameDraft = "" }) {
+                        if (headphoneNameDraft.isNotEmpty()) IconButton(onClick = { headphoneNameDraft = "" }, modifier = Modifier.expandOnPress()) {
                             Icon(Icons.Rounded.Close, contentDescription = tx("Limpar nome"))
                         }
                     },
@@ -955,8 +1086,9 @@ private fun SonicFlowHome() {
                         }
                     }
                 )
+                if (headphoneNameMessage.isNotBlank()) Text(headphoneNameMessage, color = MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { keyboard?.hide(); showHeadphoneNameSheet = false }, modifier = Modifier.weight(1f)) { Text(tx("Cancelar")) }
+                    OutlinedButton(onClick = { keyboard?.hide(); showHeadphoneNameSheet = false }, modifier = Modifier.expandOnPress().weight(1f)) { Text(tx("Cancelar")) }
                     Button(
                         onClick = {
                             val name = trimmedName
@@ -977,7 +1109,7 @@ private fun SonicFlowHome() {
                             }
                         },
                         enabled = canSaveName,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.expandOnPress().weight(1f)
                     ) { Text(tx("Salvar nome")) }
                 }
             }
@@ -1053,10 +1185,8 @@ private fun SonicFlowHome() {
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showDeviceManager = false; context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }) { Text(tx("Adicionar fones e buds")) }
-            },
-            dismissButton = { TextButton(onClick = { showDeviceManager = false }) { Text(tx("Fechar")) } }
+            confirmButton = { TextButton(onClick = { showDeviceManager = false; context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, modifier = Modifier.expandOnPress()) { Text(tx("Adicionar fones e buds")) } },
+            dismissButton = { TextButton(onClick = { showDeviceManager = false }, modifier = Modifier.expandOnPress()) { Text(tx("Fechar")) } }
         )
     }
     if (showForgetConfirmation) {
@@ -1081,13 +1211,13 @@ private fun SonicFlowHome() {
                     showForgetConfirmation = false
                     showPairingScreen = true
                     ContextCompat.startForegroundService(context, Intent(context, ConnectionPopupService::class.java).setAction(ConnectionPopupService.ACTION_FORGET_DEVICE))
-                }) { Text(tx("Esquecer"), color = MaterialTheme.colorScheme.error) }
+                }, modifier = Modifier.expandOnPress()) { Text(tx("Esquecer"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { showForgetConfirmation = false }) { Text(tx("Cancelar")) } }
+            dismissButton = { TextButton(onClick = { showForgetConfirmation = false }, modifier = Modifier.expandOnPress()) { Text(tx("Cancelar")) } }
         )
     }
-    }
-    }
+}
+}
 }
 
 private data class QcyBleCandidate(val device: android.bluetooth.BluetoothDevice, val name: String)
@@ -1107,6 +1237,8 @@ private fun FirstRunFlowScreen(
     onNameChange: (String) -> Unit,
     liveNotificationsEnabled: Boolean,
     materialYouLiveColor: Boolean,
+    headphoneDisplayName: String,
+    headphoneCurrentMode: String,
     onLiveNotificationsChange: (Boolean) -> Unit,
     onMaterialYouLiveColorChange: (Boolean) -> Unit,
     tx: (String) -> String,
@@ -1166,16 +1298,16 @@ private fun FirstRunFlowScreen(
             } else if (stage == 1) {
                 FirstRunIllustration(1, isDark, tx)
             } else {
-                FirstRunIllustration(featureIndex, isDark, tx)
+                FirstRunIllustration(featureIndex, isDark, tx, headphoneDisplayName, headphoneCurrentMode, materialYouLiveColor)
                 if (stage == 6) {
                     val bluetoothPermissions = if (Build.VERSION.SDK_INT >= 31) listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT) else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
                     val allowed = bluetoothPermissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
                     Text(if (allowed) tx("Bluetooth e dispositivos próximos • Permitido") else tx("Bluetooth e dispositivos próximos • Necessário"), modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    Button(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(tx("Conceder permissões")) }
+                    Button(onClick = onRequestPermissions, modifier = Modifier.expandOnPress().fillMaxWidth().padding(top = 8.dp)) { Text(tx("Conceder permissões")) }
                     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                         Text(tx("As notificações também serão solicitadas."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (!Settings.canDrawOverlays(context)) TextButton(onClick = onOpenOverlaySettings) { Text(tx("Permitir pop-up sobre outros apps")) }
+
+                    if (!Settings.canDrawOverlays(context)) TextButton(onClick = onOpenOverlaySettings, modifier = Modifier.expandOnPress()) { Text(tx("Permitir pop-up sobre outros apps")) }
                 }
                 if (stage == 9) {
                     OutlinedTextField(value = name, onValueChange = onNameChange, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), label = { Text(tx("Nome do fone")) }, singleLine = true)
@@ -1213,17 +1345,32 @@ private fun FirstRunFlowScreen(
                 }
             }
             Spacer(Modifier.height(20.dp))
-            Button(onClick = onContinue, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(tx("Continuar")) }
-            TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) { Text(tx("Ignorar")) }
+            Button(onClick = onContinue, modifier = Modifier.expandOnPress().fillMaxWidth().heightIn(min = 52.dp)) { Text(tx("Continuar")) }
+            TextButton(onClick = onSkip, modifier = Modifier.expandOnPress().fillMaxWidth()) { Text(tx("Ignorar")) }
         }
     }
 }
+}
 
 @Composable
-private fun FirstRunIllustration(step: Int, dark: Boolean, tx: (String) -> String) {
+private fun FirstRunIllustration(step: Int, dark: Boolean, tx: (String) -> String, headphoneName: String = "QCY H3", currentMode: String = "Off", materialYouColor: Boolean = false) {
     val primary = MaterialTheme.colorScheme.primary
     val container = MaterialTheme.colorScheme.secondaryContainer
     val onContainer = MaterialTheme.colorScheme.onSecondaryContainer
+    if (step == 5) {
+        Box(Modifier.fillMaxWidth().height(230.dp), contentAlignment = Alignment.Center) {
+            Surface(
+                Modifier.fillMaxWidth(.82f).height(190.dp),
+                shape = RoundedCornerShape(30.dp),
+                color = container,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                NowBarIllustration(headphoneName, currentMode, materialYouColor, tx, Modifier.fillMaxSize())
+            }
+        }
+        return
+    }
     val pulse by androidx.compose.animation.core.rememberInfiniteTransition(label = "onboardingIllustration").animateFloat(
         initialValue = .90f, targetValue = 1f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(tween(900), repeatMode = androidx.compose.animation.core.RepeatMode.Reverse), label = "illustrationPulse"
@@ -1457,9 +1604,9 @@ private fun QcyPairingScreen(
                     }
                 }
             } else if (!scanPermissionGranted) {
-                Button(onClick = onRequestPermission) { Text(tx("Permitir Bluetooth")) }
+                Button(onClick = onRequestPermission, modifier = Modifier.expandOnPress()) { Text(tx("Permitir Bluetooth")) }
             } else if (scanTimedOut || scanFailed) {
-                OutlinedButton(onClick = { scanAttempt++ }) { Text(tx("Buscar novamente")) }
+                OutlinedButton(onClick = { scanAttempt++ }, modifier = Modifier.expandOnPress()) { Text(tx("Buscar novamente")) }
             } else {
                 CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 3.dp)
             }
@@ -1475,7 +1622,7 @@ private fun QcyPairingScreen(
 
 @Composable
 private fun AboutAction(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(LocalSonicThemeTokens.current.cardCornerRadius), color = LocalSonicThemeTokens.current.groupedSurface) {
+    Surface(modifier = Modifier.expandOnPress(), onClick = onClick, shape = RoundedCornerShape(LocalSonicThemeTokens.current.cardCornerRadius), color = LocalSonicThemeTokens.current.groupedSurface) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -1509,6 +1656,7 @@ private fun ThemeStyleSettings(
                     FilterChip(
                         selected = selectedStyle == style,
                         onClick = { onStyleSelected(style) },
+                        modifier = Modifier.expandOnPress(),
                         label = { Text(tx(style.label)) },
                         leadingIcon = if (selectedStyle == style) ({ Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }) else null
                     )
@@ -1529,7 +1677,7 @@ private fun ThemeStyleSettings(
 
 @Composable
 private fun DonationAction(icon: ImageVector, title: String, value: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(LocalSonicThemeTokens.current.cardCornerRadius), color = LocalSonicThemeTokens.current.groupedSurface) {
+    Surface(modifier = Modifier.expandOnPress(), onClick = onClick, shape = RoundedCornerShape(LocalSonicThemeTokens.current.cardCornerRadius), color = LocalSonicThemeTokens.current.groupedSurface) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold); Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -1715,11 +1863,11 @@ private fun ButtonRemappingScreen(
 }
 
 @Composable
-private fun BackCircleButton(onClick: () -> Unit, modifier: Modifier = Modifier, backgroundAlpha: Float) {
+internal fun BackCircleButton(onClick: () -> Unit, modifier: Modifier = Modifier, backgroundAlpha: Float = 1f) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     Box(
-        modifier = modifier.size(48.dp).clip(CircleShape)
+        modifier = modifier.expandOnPress().size(48.dp).clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -1891,7 +2039,7 @@ private fun ButtonMappingActionRow(
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)
+        modifier = Modifier.expandOnPress().fillMaxWidth().heightIn(min = 72.dp)
             .semantics { contentDescription = "${tx(physicalLabel)}, $clickCount ${tx(if (clickCount == 1) "clique" else "cliques")}, ${tx(actionText)}" },
         shape = RoundedCornerShape(LocalSonicThemeTokens.current.cardCornerRadius),
         colors = ButtonDefaults.buttonColors(containerColor = LocalSonicThemeTokens.current.groupedSurface, disabledContainerColor = LocalSonicThemeTokens.current.groupedSurface),
@@ -1956,7 +2104,7 @@ private fun BottomNavPill(icon: ImageVector, label: String, selected: Boolean, c
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(50)
     Surface(
-        modifier = modifier.heightIn(min = 40.dp).clip(shape).clickable(onClick = onClick).semantics { contentDescription = label }.animateContentSize(tween(220)),
+        modifier = modifier.expandOnPress().heightIn(min = 40.dp).clip(shape).clickable(onClick = onClick).semantics { contentDescription = label }.animateContentSize(tween(220)),
         shape = shape,
         color = if (selected) scheme.secondaryContainer else Color.Transparent,
         contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant
@@ -1992,7 +2140,7 @@ private fun EqualizerScreen(equalizer: AndroidEqualizer, modifier: Modifier = Mo
                     FilterChip(selected = selectedProfile == preset, onClick = {
                         equalizer.applyPreset(preset)
                         selectedProfile = preset
-                    }, label = { Text(tx(preset)) })
+                    }, label = { Text(tx(preset)) }, modifier = Modifier.expandOnPress())
                 }
             }
             Card(shape = RoundedCornerShape(LocalSonicThemeTokens.current.cardCornerRadius), colors = CardDefaults.cardColors(containerColor = LocalSonicThemeTokens.current.groupedSurface)) {

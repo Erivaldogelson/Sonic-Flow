@@ -16,15 +16,18 @@ public sealed partial class TrayFlyoutWindow : Window
     private bool _isShown;
     private readonly IntPtr _windowHandle;
     private readonly DispatcherQueueTimer _dismissTimer;
+    private readonly DispatcherQueueTimer _ancStrengthDebounce;
 
     public event Action? OpenRequested;
     public event Action? DisconnectRequested;
     public event Action<int>? NoiseModeRequested;
     public event Action<bool>? GameModeRequested;
+    public event Action<int>? AncStrengthRequested;
 
     public TrayFlyoutWindow(string iconPath)
     {
         InitializeComponent();
+        AppLanguage.Apply(Content);
         AppWindow.SetIcon(iconPath);
         _windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _dismissTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
@@ -40,6 +43,14 @@ public sealed partial class TrayFlyoutWindow : Window
                 (cursor.X < rect.Left || cursor.X >= rect.Right || cursor.Y < rect.Top || cursor.Y >= rect.Bottom))
                 HideFlyout();
         };
+        _ancStrengthDebounce = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _ancStrengthDebounce.Interval = TimeSpan.FromMilliseconds(280);
+        _ancStrengthDebounce.IsRepeating = false;
+        _ancStrengthDebounce.Tick += (_, _) =>
+        {
+            if (_state.IsConnected && _state.NoiseMode == 1)
+                AncStrengthRequested?.Invoke(Math.Clamp((int)Math.Round(AncStrengthSlider.Value), 0, 2));
+        };
         var presenter = OverlappedPresenter.CreateForContextMenu();
         presenter.IsAlwaysOnTop = true;
         presenter.IsResizable = false;
@@ -53,9 +64,10 @@ public sealed partial class TrayFlyoutWindow : Window
     public void UpdateState(HeadphoneState state)
     {
         _state = state;
+        AppLanguage.Apply(Content);
         DeviceNameText.Text = state.DeviceName;
-        ConnectionStatusText.Text = state.IsConnected ? "Conectado" : "Desconectado";
-        BatteryText.Text = state.Battery is int battery ? $"{battery}%{(state.IsCharging ? " · carregando" : "")}" : "—";
+        ConnectionStatusText.Text = AppLanguage.Text(state.IsConnected ? "Conectado" : "Desconectado");
+        BatteryText.Text = state.Battery is int battery ? $"{battery}%{(state.IsCharging ? $" · {AppLanguage.Text("carregando")}" : "")}" : "—";
         ConnectionDot.Fill = new SolidColorBrush(state.IsConnected
             ? Color.FromArgb(255, 48, 209, 88)
             : state.IsSearching ? Color.FromArgb(255, 255, 159, 10) : Color.FromArgb(255, 138, 138, 138));
@@ -66,15 +78,20 @@ public sealed partial class TrayFlyoutWindow : Window
         _updatingControls = true;
         try
         {
-            AncCheck.Visibility = state.NoiseMode == 1 ? Visibility.Visible : Visibility.Collapsed;
-            TransparencyCheck.Visibility = state.NoiseMode == 3 ? Visibility.Visible : Visibility.Collapsed;
-            OffCheck.Visibility = state.NoiseMode == 2 ? Visibility.Visible : Visibility.Collapsed;
-            UpdateModeButton(AncButton, state.NoiseMode == 1);
-            UpdateModeButton(TransparencyButton, state.NoiseMode == 3);
-            UpdateModeButton(OffButton, state.NoiseMode == 2);
+            AncModeIcon.IsSelected = state.NoiseMode == 1;
+            TransparencyModeIcon.IsSelected = state.NoiseMode == 3;
+            OffModeIcon.IsSelected = state.NoiseMode == 2;
+            SetNoiseModeLabel(OffButton, "Desligado");
+            SetNoiseModeLabel(TransparencyButton, "Som ambiente");
+            SetNoiseModeLabel(AncButton, "Cancelamento de ruído");
             GameModeToggle.IsOn = state.GameMode == true;
+            FindSoundButtonText.Text = AppLanguage.Text(App.CurrentInstance?.IsFindSoundPlaying == true ? "Parar som" : "Tocar som");
+            FindSoundButton.IsEnabled = state.IsConnected || App.CurrentInstance?.IsFindSoundPlaying == true;
+            AncStrengthSlider.Value = Math.Clamp(state.AncStrength, 0, 2);
+            AncStrengthText.Text = $"{Math.Clamp(state.AncStrength, 0, 2) + 1}/3";
             var connected = state.IsConnected;
             AncButton.IsEnabled = TransparencyButton.IsEnabled = OffButton.IsEnabled = GameModeToggle.IsEnabled = connected;
+            AncStrengthSlider.IsEnabled = connected && state.NoiseMode == 1;
             if (!connected && _isShown)
             {
                 AppWindow.Hide();
@@ -102,7 +119,7 @@ public sealed partial class TrayFlyoutWindow : Window
             var availableWidth = Math.Max(1, area.Right - area.Left - (int)Math.Round(24 * scale));
             var availableHeight = Math.Max(1, area.Bottom - area.Top - (int)Math.Round(24 * scale));
             var width = Math.Min((int)Math.Round(374 * scale), availableWidth);
-            var height = Math.Min((int)Math.Round(540 * scale), availableHeight);
+            var height = Math.Min((int)Math.Round(620 * scale), availableHeight);
             AppWindow.Resize(new SizeInt32(width, height));
             // Anchor the quick panel to the bottom-right of the monitor's work area;
             // the work area ends above the taskbar regardless of its screen edge.
@@ -123,20 +140,11 @@ public sealed partial class TrayFlyoutWindow : Window
         _isShown = false;
     }
 
-    private static void UpdateModeButton(Microsoft.UI.Xaml.Controls.Button button, bool selected)
+    private static void SetNoiseModeLabel(Microsoft.UI.Xaml.Controls.Button button, string key)
     {
-        var accent = Application.Current.Resources.TryGetValue("SystemAccentColor", out var resource) && resource is Color color
-            ? color
-            : Color.FromArgb(255, 0, 120, 212);
-        var baseFill = Application.Current.Resources.TryGetValue("ControlFillColorSecondaryBrush", out var fill)
-            ? fill as Brush
-            : null;
-        button.Background = selected
-            ? new SolidColorBrush(Color.FromArgb(36, accent.R, accent.G, accent.B))
-            : baseFill;
-        button.BorderBrush = selected
-            ? new SolidColorBrush(Color.FromArgb(180, accent.R, accent.G, accent.B))
-            : Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) ? stroke as Brush : null;
+        var localized = AppLanguage.Text(key);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, localized);
+        Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(button, localized);
     }
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -158,6 +166,42 @@ public sealed partial class TrayFlyoutWindow : Window
     private void Transparency_Click(object sender, RoutedEventArgs e) => NoiseModeRequested?.Invoke(3);
     private void Off_Click(object sender, RoutedEventArgs e) => NoiseModeRequested?.Invoke(2);
     private void Disconnect_Click(object sender, RoutedEventArgs e) => DisconnectRequested?.Invoke();
+
+    private async void FindSound_Click(object sender, RoutedEventArgs e)
+    {
+        var app = App.CurrentInstance;
+        if (app is null) return;
+        FindSoundHintText.Visibility = Visibility.Collapsed;
+        if (app.IsFindSoundPlaying)
+        {
+            app.StopFindSound();
+            return;
+        }
+
+        FindSoundButton.IsEnabled = false;
+        try
+        {
+            if (!await app.StartFindSoundAsync())
+            {
+                FindSoundHintText.Text = AppLanguage.Text("Pause o áudio antes de tocar o som para localizar o fone.");
+                FindSoundHintText.Visibility = Visibility.Visible;
+            }
+        }
+        finally
+        {
+            FindSoundButton.IsEnabled = _state.IsConnected || app.IsFindSoundPlaying;
+        }
+    }
+
+    private void AncStrengthSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        AncStrengthText.Text = $"{Math.Clamp((int)Math.Round(e.NewValue), 0, 2) + 1}/3";
+        if (!_updatingControls && _state.IsConnected && _state.NoiseMode == 1)
+        {
+            _ancStrengthDebounce.Stop();
+            _ancStrengthDebounce.Start();
+        }
+    }
 
     private void Disconnect_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {

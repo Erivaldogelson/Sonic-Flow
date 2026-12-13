@@ -22,15 +22,20 @@ public sealed partial class MainPage : Page
         Unloaded += OnUnloaded;
         ActualThemeChanged += OnActualThemeChanged;
         _controller.StateChanged += OnStateChanged;
+        AppLanguage.Apply(this);
         UpdateUi(_controller.State);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         var app = (App)Application.Current;
+        AppLanguage.Apply(this);
         app.ApplyWindowMode(app.IsExpandedWindow, XamlRoot.RasterizationScale);
         ApplyWindowMode(app.IsExpandedWindow);
         app.AttachController(_controller, ActualTheme == ElementTheme.Dark, DispatcherQueue);
+        app.FindSoundStateChanged -= OnFindSoundStateChanged;
+        app.FindSoundStateChanged += OnFindSoundStateChanged;
+        FindSoundButton.Content = AppLanguage.Text(app.IsFindSoundPlaying ? "Parar som" : "Tocar som");
         _controller.StartAutoConnect();
     }
 
@@ -167,10 +172,10 @@ public sealed partial class MainPage : Page
         picker.SelectedValue = selectedAction.ToString();
         var dialog = new ContentDialog
         {
-            Title = $"{ButtonSectionTitle.Text}: {clickCount} clique{(clickCount == 1 ? "" : "s")}",
+            Title = $"{ButtonSectionTitle.Text}: {clickCount} {AppLanguage.Text(clickCount == 1 ? "clique" : "cliques")}",
             Content = picker,
-            PrimaryButtonText = "Salvar",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = AppLanguage.Text("Salvar"),
+            CloseButtonText = AppLanguage.Text("Cancelar"),
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
@@ -180,8 +185,8 @@ public sealed partial class MainPage : Page
 
     private static string ActionLabel(int action) => action switch
     {
-        1 => "Reproduzir / pausar", 2 => "Faixa anterior", 3 => "Próxima faixa", 4 => "Assistente de voz",
-        5 => "Aumentar volume", 6 => "Diminuir volume", 7 => "Game mode", 11 => "Alternar ANC", _ => "Nenhuma ação"
+        1 => AppLanguage.Text("Reproduzir / pausar"), 2 => AppLanguage.Text("Faixa anterior"), 3 => AppLanguage.Text("Próxima faixa"), 4 => AppLanguage.Text("Assistente de voz"),
+        5 => AppLanguage.Text("Aumentar volume"), 6 => AppLanguage.Text("Diminuir volume"), 7 => "Game mode", 11 => AppLanguage.Text("Alternar ANC"), _ => AppLanguage.Text("Nenhuma ação")
     };
 
     private static string ActionGlyph(int action) => action switch
@@ -196,37 +201,65 @@ public sealed partial class MainPage : Page
 
         var expandedToggle = new ToggleSwitch
         {
-            Header = "Abrir em janela completa",
-            OnContent = "Completa",
-            OffContent = "Compacta",
+            Header = AppLanguage.Text("Abrir em janela completa"),
+            OnContent = AppLanguage.Text("Completa"),
+            OffContent = AppLanguage.Text("Compacta"),
             IsOn = ((App)Application.Current).IsExpandedWindow
+        };
+        var reconnectToggle = new ToggleSwitch
+        {
+            Header = AppLanguage.Text("Reconectar automaticamente"),
+            OnContent = AppLanguage.Text("Ativado"),
+            OffContent = AppLanguage.Text("Desativado"),
+            IsOn = _controller.AutoReconnectEnabled
+        };
+        var languagePicker = new ComboBox
+        {
+            Header = AppLanguage.Text("Idioma do app"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            SelectedIndex = AppLanguage.Current == "en" ? 1 : 0
+        };
+        languagePicker.Items.Add(new ComboBoxItem { Content = "Português (Brasil)", Tag = "pt-BR" });
+        languagePicker.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
+        var releaseButton = new Button
+        {
+            Content = AppLanguage.Text(_controller.IsGattPaused ? "Conectar aqui" : "Liberar fone"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        releaseButton.Click += (_, _) =>
+        {
+            if (_controller.IsGattPaused) _controller.ResumeGattHere();
+            else _controller.ReleaseGattHere();
         };
         var nameBox = new TextBox
         {
             Text = _controller.CustomDisplayName,
             PlaceholderText = _state.DeviceName,
-            Header = "Nome dos fones",
+            Header = AppLanguage.Text("Nome dos fones"),
             MaxLength = 40
         };
         var dialog = new ContentDialog
         {
-            Title = "Configurações",
+            Title = AppLanguage.Text("Configurações"),
             Content = new StackPanel
             {
                 Spacing = 8,
                 Children =
                 {
                     nameBox,
+                    languagePicker,
                     expandedToggle,
+                    reconnectToggle,
+                    releaseButton,
                     new TextBlock
                     {
-                        Text = "A janela compacta mantém todos os controles em uma coluna rolável. A janela completa organiza os cartões em duas colunas.",
+                        Text = AppLanguage.Text("A janela compacta mantém todos os controles em uma coluna rolável. A janela completa organiza os cartões em duas colunas."),
                         TextWrapping = TextWrapping.Wrap
                     }
                 }
             },
-            PrimaryButtonText = "Aplicar",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = AppLanguage.Text("Aplicar"),
+            CloseButtonText = AppLanguage.Text("Cancelar"),
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
@@ -235,9 +268,15 @@ public sealed partial class MainPage : Page
             return;
 
         var app = (App)Application.Current;
+        if (languagePicker.SelectedItem is ComboBoxItem selectedLanguage && selectedLanguage.Tag is string languageTag)
+            AppLanguage.Set(languageTag);
         _controller.SetCustomDisplayName(nameBox.Text);
+        _controller.SetAutoReconnectEnabled(reconnectToggle.IsOn);
         app.ApplyWindowMode(expandedToggle.IsOn, XamlRoot.RasterizationScale);
         ApplyWindowMode(expandedToggle.IsOn);
+        AppLanguage.Apply(this);
+        UpdateUi(_state);
+        app.RefreshTrayLanguage();
     }
 
     private void DashboardGrid_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -257,7 +296,9 @@ public sealed partial class MainPage : Page
             Grid.SetColumn(AncCard, 0);
             Grid.SetRow(GameCard, 2);
             Grid.SetColumn(GameCard, 0);
-            Grid.SetRow(ButtonCard, 3);
+            Grid.SetRow(FindSoundCard, 3);
+            Grid.SetColumn(FindSoundCard, 0);
+            Grid.SetRow(ButtonCard, 4);
             Grid.SetColumn(ButtonCard, 0);
         }
         else
@@ -273,22 +314,14 @@ public sealed partial class MainPage : Page
             Grid.SetColumn(AncCard, 1);
             Grid.SetRow(GameCard, 1);
             Grid.SetColumn(GameCard, 1);
-            Grid.SetRow(ButtonCard, 2);
+            Grid.SetRow(FindSoundCard, 2);
+            Grid.SetColumn(FindSoundCard, 1);
+            Grid.SetRow(ButtonCard, 3);
             Grid.SetColumn(ButtonCard, 1);
         }
 
         if (isNarrow)
         {
-            NoiseModeColumn1.Width = new GridLength(0);
-            NoiseModeColumn2.Width = new GridLength(0);
-            Grid.SetRow(OffModeRadio, 0);
-            Grid.SetColumn(OffModeRadio, 0);
-            Grid.SetRow(AncModeRadio, 1);
-            Grid.SetColumn(AncModeRadio, 0);
-            Grid.SetRow(TransparencyModeRadio, 2);
-            Grid.SetColumn(TransparencyModeRadio, 0);
-            OffModeRadio.HorizontalAlignment = AncModeRadio.HorizontalAlignment = TransparencyModeRadio.HorizontalAlignment = HorizontalAlignment.Left;
-
             Grid.SetRow(AncScenePicker, 1);
             Grid.SetColumn(AncScenePicker, 0);
             Grid.SetColumnSpan(AncScenePicker, 2);
@@ -339,6 +372,7 @@ public sealed partial class MainPage : Page
     {
         _strengthDebounce?.Stop();
         ActualThemeChanged -= OnActualThemeChanged;
+        ((App)Application.Current).FindSoundStateChanged -= OnFindSoundStateChanged;
         ((App)Application.Current).DetachController(_controller);
         _controller.StateChanged -= OnStateChanged;
         _controller.Dispose();
@@ -352,6 +386,12 @@ public sealed partial class MainPage : Page
         DispatcherQueue.TryEnqueue(() => UpdateUi(state));
     }
 
+    private void OnFindSoundStateChanged(bool isPlaying) => DispatcherQueue.TryEnqueue(() =>
+    {
+        FindSoundButton.Content = AppLanguage.Text(isPlaying ? "Parar som" : "Tocar som");
+        FindSoundButton.IsEnabled = isPlaying || _state.IsConnected;
+    });
+
     private void UpdateUi(HeadphoneState state)
     {
         _state = state;
@@ -359,29 +399,27 @@ public sealed partial class MainPage : Page
         try
         {
             DeviceNameText.Text = state.DeviceName;
-            DeviceStatusText.Text = state.Status;
-            ConnectionPillText.Text = state.IsConnected ? "Conectado" : state.IsSearching ? "Procurando" : "Desconectado";
+            DeviceStatusText.Text = AppLanguage.Text(state.Status);
+            ConnectionPillText.Text = AppLanguage.Text(state.IsGattPaused ? "Pausado" : state.IsConnected ? "Conectado" : state.IsSearching ? "Procurando" : "Desconectado");
             ConnectionDot.Fill = new SolidColorBrush(state.IsConnected
                 ? Color.FromArgb(255, 16, 124, 16)
                 : state.IsSearching
                     ? Color.FromArgb(255, 202, 80, 16)
                     : Color.FromArgb(255, 138, 138, 138));
-            ConnectButton.IsEnabled = !state.IsSearching && !state.IsConnected;
-            ConnectButton.Content = state.IsConnected ? "Conectado" : state.IsSearching ? "Conectando…" : "Conectar";
+            ConnectButton.IsEnabled = !state.IsSearching;
+            ConnectButton.Content = AppLanguage.Text(state.IsGattPaused ? "Conectar aqui" : state.IsConnected ? "Liberar fone" : state.IsSearching ? "Conectando…" : "Conectar");
 
             BatteryText.Text = state.Battery is int battery ? $"{battery}%" : "—";
-            var batteryLevel = state.Battery is int level ? Math.Clamp((int)Math.Round(level / 10d), 0, 10) : 0;
-            BatteryGlyph.FontFamily = new FontFamily(OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
-                ? "Segoe Fluent Icons"
-                : "Segoe MDL2 Assets");
-            BatteryGlyph.Glyph = state.IsCharging
-                ? char.ConvertFromUtf32(batteryLevel == 10 ? 0xE83F : 0xE85A + Math.Min(batteryLevel, 8))
-                : char.ConvertFromUtf32(batteryLevel == 10 ? 0xE83F : 0xE850 + batteryLevel);
-            BatteryChargingText.Text = state.IsCharging
+            var batteryLevel = state.Battery is int level ? Math.Clamp(level, 0, 100) : 0;
+            BatteryGlyphFill.Width = Math.Round(17 * batteryLevel / 100d);
+            BatteryGlyphFill.Background = BatteryLevelBrush(batteryLevel);
+            FindSoundButton.IsEnabled = state.IsConnected || ((App)Application.Current).IsFindSoundPlaying;
+            FindSoundButton.Content = AppLanguage.Text(((App)Application.Current).IsFindSoundPlaying ? "Parar som" : "Tocar som");
+            BatteryChargingText.Text = AppLanguage.Text(state.IsCharging
                 ? "O fone está carregando."
                 : state.Battery is not null
                     ? "Nível informado pelo QCY H3."
-                    : "Os dados da bateria aparecem quando o fone se conecta.";
+                    : "Os dados da bateria aparecem quando o fone se conecta.");
 
             OffModeRadio.IsEnabled = state.IsConnected;
             AncModeRadio.IsEnabled = state.IsConnected;
@@ -399,31 +437,80 @@ public sealed partial class MainPage : Page
             SetButtonAction(MfbTripleAction, mappings, 0x0703, 4);
             SetButtonAction(MfbQuadAction, mappings, 0x0704, 0);
             VolumeUpAction.IsEnabled = VolumeDownAction.IsEnabled = MfbSingleAction.IsEnabled = MfbDoubleAction.IsEnabled = MfbTripleAction.IsEnabled = MfbQuadAction.IsEnabled = state.IsConnected;
-            AncHintText.Text = state.IsConnected
+            AncHintText.Text = AppLanguage.Text(state.IsConnected
                 ? state.ViaAndroidBridge
                     ? "O Android mantém o Bluetooth; os comandos chegam pela rede Wi-Fi local."
                     : "Os modos são enviados diretamente pelo Bluetooth LE."
-                : "Conecte o QCY H3 para enviar os controles ANC.";
+                : "Conecte o QCY H3 para enviar os controles ANC.");
 
             OffModeRadio.IsChecked = state.NoiseMode == 2;
             AncModeRadio.IsChecked = state.NoiseMode == 1;
             TransparencyModeRadio.IsChecked = state.NoiseMode == 3;
+            OffModeIcon.IsSelected = state.NoiseMode == 2;
+            AncModeIcon.IsSelected = state.NoiseMode == 1;
+            TransparencyModeIcon.IsSelected = state.NoiseMode == 3;
+            SetNoiseModeLabel(OffModeRadio, "Desligado");
+            SetNoiseModeLabel(TransparencyModeRadio, "Som ambiente");
+            SetNoiseModeLabel(AncModeRadio, "Cancelamento de ruído");
             AncScenePicker.SelectedIndex = Math.Clamp(state.AncScene - 1, 0, 4);
             AncStrengthSlider.Value = Math.Clamp(state.AncStrength, 0, 2);
-            AncStrengthText.Text = $"Intensidade {Math.Clamp(state.AncStrength, 0, 2) + 1}/3";
+            AncStrengthText.Text = $"{AppLanguage.Text("Intensidade")} {Math.Clamp(state.AncStrength, 0, 2) + 1}/3";
             GameModeToggle.IsOn = state.GameMode == true;
         }
         finally
         {
             _updatingControls = false;
         }
+        AppLanguage.Apply(this);
+    }
+
+    private static void SetNoiseModeLabel(RadioButton radio, string key)
+    {
+        var localized = AppLanguage.Text(key);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(radio, localized);
+        Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(radio, localized);
     }
 
     private async void ConnectButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!_state.IsConnected)
+        if (_state.IsGattPaused)
+            _controller.ResumeGattHere();
+        else if (_state.IsConnected)
+            _controller.ReleaseGattHere();
+        else
             await _controller.ScanAsync();
     }
+
+    private async void FindSound_Click(object sender, RoutedEventArgs e)
+    {
+        var app = (App)Application.Current;
+        if (app.IsFindSoundPlaying)
+        {
+            app.StopFindSound();
+            return;
+        }
+
+        FindSoundButton.IsEnabled = false;
+        try
+        {
+            if (!await app.StartFindSoundAsync())
+                await new ContentDialog
+                {
+                    Title = AppLanguage.Text("Áudio em reprodução"),
+                    Content = AppLanguage.Text("Pause o áudio antes de tocar o som para localizar o fone."),
+                    CloseButtonText = AppLanguage.Text("Fechar"),
+                    XamlRoot = XamlRoot
+                }.ShowAsync();
+        }
+        finally
+        {
+            FindSoundButton.IsEnabled = _state.IsConnected;
+        }
+    }
+
+    private static SolidColorBrush BatteryLevelBrush(int level) => new(level <= 15
+        ? Color.FromArgb(255, 244, 67, 54)
+        : Color.FromArgb(255, 48, 209, 88));
 
     private void NoiseMode_Checked(object sender, RoutedEventArgs e)
     {

@@ -18,6 +18,7 @@ using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 using System.Security;
 using System.IO;
+using Windows.Media.Control;
 
 // To learn more about WinUI, the WinUI project structure,
 // and more about our project templates, see: http://aka.ms/winui-project-info.
@@ -36,13 +37,30 @@ public partial class App : Application
     private QcyBleController? _trayController;
     private DispatcherQueue? _dispatcherQueue;
     private bool _lastHeadphoneConnected;
-    private DateTimeOffset _connectionToastExpiresAt;
-    private int? _lastToastBattery;
-    private uint _connectionToastSequence;
+    private bool _pendingConnectionToast;
+    private readonly LocalFindSoundPlayer _findSoundPlayer = new();
     private const string ConnectionToastTag = "qcy-h3-connected";
     private const string ConnectionToastGroup = "sonicflow-headphones";
 
     public bool IsExpandedWindow { get; private set; }
+    public bool IsFindSoundPlaying => _findSoundPlayer.IsPlaying;
+    public event Action<bool>? FindSoundStateChanged;
+
+    public async Task<bool> StartFindSoundAsync()
+    {
+        if (IsFindSoundPlaying) return true;
+        if (await WindowsAudioActivity.IsMediaPlayingAsync()) return false;
+        _findSoundPlayer.Start();
+        FindSoundStateChanged?.Invoke(true);
+        return true;
+    }
+
+    public void StopFindSound()
+    {
+        if (!IsFindSoundPlaying) return;
+        _findSoundPlayer.Stop();
+        FindSoundStateChanged?.Invoke(false);
+    }
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -108,6 +126,8 @@ public partial class App : Application
         _trayFlyout ??= new TrayFlyoutWindow(iconPath);
         _trayFlyout.NoiseModeRequested -= OnTrayNoiseModeRequested;
         _trayFlyout.NoiseModeRequested += OnTrayNoiseModeRequested;
+        _trayFlyout.AncStrengthRequested -= OnTrayAncStrengthRequested;
+        _trayFlyout.AncStrengthRequested += OnTrayAncStrengthRequested;
         _trayFlyout.GameModeRequested -= OnTrayGameModeRequested;
         _trayFlyout.GameModeRequested += OnTrayGameModeRequested;
         _trayFlyout.OpenRequested -= OnTrayOpenRequested;
@@ -134,14 +154,33 @@ public partial class App : Application
 
     public void UpdateTrayTheme(bool isDarkTheme) { }
 
+    public void RefreshTrayLanguage()
+    {
+        if (_trayController is not { } controller) return;
+        _trayIcon?.UpdateState(controller.State);
+        _trayFlyout?.UpdateState(controller.State);
+    }
+
     private void OnTrayControllerStateChanged(HeadphoneState state) =>
         _dispatcherQueue?.TryEnqueue(() =>
         {
+            if (!state.IsConnected) StopFindSound();
             var headphoneConnected = state.IsAudioConnected || state.IsConnected;
             if (headphoneConnected && !_lastHeadphoneConnected)
+            {
+                if (state.Battery is not null)
+                {
+                    ShowConnectionToast(state);
+                    _pendingConnectionToast = false;
+                }
+                else _pendingConnectionToast = true;
+            }
+            else if (headphoneConnected && _pendingConnectionToast && state.Battery is not null)
+            {
                 ShowConnectionToast(state);
-            else if (headphoneConnected && state.Battery is int battery && battery != _lastToastBattery)
-                UpdateConnectionToastBattery(battery);
+                _pendingConnectionToast = false;
+            }
+            if (!headphoneConnected) _pendingConnectionToast = false;
             _lastHeadphoneConnected = headphoneConnected;
             _trayIcon?.UpdateState(state);
             _trayFlyout?.UpdateState(state);
@@ -151,48 +190,25 @@ public partial class App : Application
     {
         try
         {
-            var name = SecurityElement.Escape(state.DeviceName) ?? "QCY H3";
-            const string connectionText = "Conectado ao Windows";
-            var batteryText = state.Battery is int battery ? $"Bateria - {Math.Clamp(battery, 0, 100)}%" : "Bateria - —%";
+            var name = string.IsNullOrWhiteSpace(state.DeviceName) ? "QCY H3" : state.DeviceName;
+            var batteryText = state.Battery is int battery ? $"{Math.Clamp(battery, 0, 100)}%" : "—";
+            var connectionText = SecurityElement.Escape($"{name} · {batteryText}") ?? $"QCY H3 · {batteryText}";
             var xml = new XmlDocument();
             xml.LoadXml($"""
-                <toast duration="short">
+                <toast>
                   <visual>
                     <binding template="ToastGeneric">
-                      <image placement="appLogoOverride" src="ms-appx:///Assets/QcyH3White.png" hint-crop="none" />
-                      <text>{name}</text>
-                      <text>{connectionText}</text>
-                      <text id="battery">{batteryText}</text>
+                      <text hint-maxLines="1">{connectionText}</text>
                     </binding>
                   </visual>
                 </toast>
                 """);
             var notification = new ToastNotification(xml)
             {
-                ExpirationTime = DateTimeOffset.Now.AddSeconds(30),
                 Tag = ConnectionToastTag,
-                Group = ConnectionToastGroup,
-                Data = new NotificationData { SequenceNumber = ++_connectionToastSequence }
+                Group = ConnectionToastGroup
             };
-            notification.Data.Values["battery"] = batteryText;
             ToastNotificationManager.CreateToastNotifier().Show(notification);
-            _connectionToastExpiresAt = DateTimeOffset.Now.AddSeconds(30);
-            _lastToastBattery = state.Battery;
-        }
-        catch { }
-    }
-
-    private void UpdateConnectionToastBattery(int battery)
-    {
-        if (DateTimeOffset.Now > _connectionToastExpiresAt)
-            return;
-
-        try
-        {
-            var data = new NotificationData { SequenceNumber = ++_connectionToastSequence };
-            data.Values["battery"] = $"Bateria - {Math.Clamp(battery, 0, 100)}%";
-            ToastNotificationManager.CreateToastNotifier().Update(data, ConnectionToastTag, ConnectionToastGroup);
-            _lastToastBattery = battery;
         }
         catch { }
     }
@@ -214,6 +230,15 @@ public partial class App : Application
         await controller.SetNoiseModeAsync(mode, mode == 3 ? 1 : state.AncScene, mode == 3 ? 4 : state.AncStrength);
     }
 
+    private async void OnTrayAncStrengthRequested(int strength)
+    {
+        var controller = _trayController;
+        if (controller is null || !controller.State.IsConnected || controller.State.NoiseMode != 1)
+            return;
+        var state = controller.State;
+        await controller.SetNoiseModeAsync(1, state.AncScene, Math.Clamp(strength, 0, 2));
+    }
+
     private async void OnTrayGameModeRequested(bool enabled)
     {
         var controller = _trayController;
@@ -229,6 +254,8 @@ public partial class App : Application
 
     public void OnMainWindowClosed()
     {
+        StopFindSound();
+        _findSoundPlayer.Dispose();
         _trayIcon?.Dispose();
         _trayIcon = null;
         _trayFlyout?.CloseForAppExit();

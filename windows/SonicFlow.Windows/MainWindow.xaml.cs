@@ -30,7 +30,7 @@ public sealed partial class MainWindow : Window
         // differ when the app is launched from a pinned Start/taskbar shortcut. Resolve
         // the packaged icon from the MSIX install directory so Explorer can keep the
         // window and taskbar icon after pinning.
-        var iconPath = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "AppIcon.ico");
+        var iconPath = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "SonicFlowApp.ico");
         ApplyWindowIcons(iconPath);
         Activated += (_, _) => ApplyWindowIcons(iconPath);
         AppWindow.Closing += OnAppWindowClosing;
@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window
 
     public void ShowFromTray()
     {
-        var iconPath = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "AppIcon.ico");
+        var iconPath = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "SonicFlowApp.ico");
         ApplyWindowIcons(iconPath);
         AppWindow.Show();
         Activate();
@@ -64,10 +64,23 @@ public sealed partial class MainWindow : Window
 
     private void ApplyWindowIcons(string iconPath)
     {
+        // AppWindow icon APIs can fail independently on some packaged Windows
+        // builds. Keep the HWND icon path active so Explorer/taskbar still gets
+        // the same image if either API is unavailable.
         try
         {
             AppWindow.SetIcon(iconPath);
+        }
+        catch { }
+
+        try
+        {
             AppWindow.SetTaskbarIcon(iconPath);
+        }
+        catch { }
+
+        try
+        {
             var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
             _taskbarIcon = _taskbarIcon != IntPtr.Zero ? _taskbarIcon : LoadImage(IntPtr.Zero, iconPath, ImageIcon, GetSystemMetrics(SmCxIcon), GetSystemMetrics(SmCyIcon), LrLoadFromFile);
             _smallWindowIcon = _smallWindowIcon != IntPtr.Zero ? _smallWindowIcon : LoadImage(IntPtr.Zero, iconPath, ImageIcon, GetSystemMetrics(SmCxSmallIcon), GetSystemMetrics(SmCySmallIcon), LrLoadFromFile);

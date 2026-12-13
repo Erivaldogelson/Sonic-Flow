@@ -78,7 +78,7 @@ internal sealed class SystemTrayIcon : IDisposable
     private NotifyIconData CreateNotifyData()
     {
         var tip = _state.Battery is int battery
-            ? $"SonicFlow · QCY H3 · {battery}%"
+            ? $"SonicFlow · QCY H3 · {AppLanguage.Text("Bateria")} {battery}%"
             : "SonicFlow · QCY H3";
         if (tip.Length > 63)
             tip = tip[..63];
