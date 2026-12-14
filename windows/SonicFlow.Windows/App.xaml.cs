@@ -46,13 +46,14 @@ public partial class App : Application
     public bool IsFindSoundPlaying => _findSoundPlayer.IsPlaying;
     public event Action<bool>? FindSoundStateChanged;
 
-    public async Task<bool> StartFindSoundAsync()
+    internal async Task<FindSoundStartResult> StartFindSoundAsync()
     {
-        if (IsFindSoundPlaying) return true;
-        if (await WindowsAudioActivity.IsMediaPlayingAsync()) return false;
-        _findSoundPlayer.Start();
+        if (IsFindSoundPlaying) return FindSoundStartResult.Started;
+        if (_trayController?.State.IsConnected != true) return FindSoundStartResult.HeadphoneOutputUnavailable;
+        var result = await _findSoundPlayer.StartAsync(_trayController.State.DeviceName);
+        if (result != FindSoundStartResult.Started) return result;
         FindSoundStateChanged?.Invoke(true);
-        return true;
+        return FindSoundStartResult.Started;
     }
 
     public void StopFindSound()

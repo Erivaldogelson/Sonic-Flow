@@ -32,10 +32,24 @@ internal static class AppLanguage
         ["Os comandos são enviados diretamente ao fone pelo protocolo Bluetooth LE do fabricante."] = "Commands are sent directly to the headphones over the manufacturer's Bluetooth LE protocol.",
         ["Abrir SonicFlow"] = "Open SonicFlow", ["Controles de ruído"] = "Noise controls", ["Cancelamento ativo"] = "Noise cancelling", ["Som ambiente"] = "Ambient sound", ["Desconectar"] = "Disconnect",
         ["Localizar fone"] = "Find headphones", ["Toque um som para encontrar o QCY H3."] = "Play a sound to find QCY H3.",
+        ["Emparelhar QCY H3"] = "Pair QCY H3", ["Adicionar headphone e buds"] = "Add headphones and earbuds",
+        ["Ligue o fone e deixe-o em modo de pareamento. Depois, selecione-o na lista."] = "Turn on the headphones in pairing mode, then select them from the list.",
+        ["Fones QCY encontrados"] = "QCY headphones found", ["Procurando fones QCY por Bluetooth LE…"] = "Searching for QCY headphones over Bluetooth LE…",
+        ["Selecione o fone QCY que deseja conectar."] = "Select the QCY headphones you want to connect.", ["Toque para emparelhar"] = "Select to pair",
+        ["Conectando ao fone…"] = "Connecting to the headphones…", ["Buscar novamente"] = "Search again",
+        ["Busca de pareamento cancelada"] = "Pairing search cancelled",
+        ["Fones salvos"] = "Saved headphones", ["Apagar fone salvo"] = "Forget saved headphones", ["Apagar"] = "Forget",
+        ["Isso remove do SonicFlow as informações de todos os fones QCY salvos. O pareamento do Windows não será removido."] = "This removes saved QCY headphone details from SonicFlow. Windows Bluetooth pairing will remain.",
+        ["Nenhum fone QCY encontrado. Verifique o modo de pareamento e tente novamente."] = "No QCY headphones found. Check pairing mode and try again.",
+        ["Não foi possível conectar. Tente selecionar o fone novamente."] = "Could not connect. Try selecting the headphones again.", ["encontrado"] = "found",
         ["Tocar som"] = "Play sound", ["Parar som"] = "Stop sound", ["Áudio em reprodução"] = "Audio is playing",
         ["Pause o áudio antes de tocar o som para localizar o fone."] = "Pause audio before playing the sound to find the headphones.", ["Fechar"] = "Close",
+        ["Rastreando o fone"] = "Tracking the headphones", ["Rastreando o fone…"] = "Tracking the headphones…", ["Saída do fone indisponível"] = "Headphone output unavailable", ["Erro ao localizar fone"] = "Could not find headphones",
+        ["Conecte o fone QCY como saída de áudio do Windows para tocar o som com segurança."] = "Connect the QCY headphones as a Windows audio output to play the sound safely.",
+        ["Não foi possível iniciar o som no fone. Verifique a conexão de áudio e tente novamente."] = "Could not start the sound on the headphones. Check the audio connection and try again.",
         ["Reconectar automaticamente"] = "Reconnect automatically", ["Abrir em janela completa"] = "Open in full window", ["Completa"] = "Full", ["Compacta"] = "Compact",
         ["Nome dos fones"] = "Headphone name", ["Configurações"] = "Settings", ["Aplicar"] = "Apply", ["Cancelar"] = "Cancel", ["Idioma do app"] = "App language",
+        ["Preferências"] = "Preferences",
         ["A janela compacta mantém todos os controles em uma coluna rolável. A janela completa organiza os cartões em duas colunas."] = "The compact window keeps controls in one scrollable column. The full window arranges cards in two columns.",
         ["Salvar"] = "Save", ["clique"] = "click", ["cliques"] = "clicks", ["carregando"] = "charging", ["Bateria"] = "Battery", ["O fone está carregando."] = "Headphones are charging.", ["Nível informado pelo QCY H3."] = "Level reported by QCY H3.",
         ["Conecte o fone para enviar os controles ANC."] = "Connect the headphones to send ANC controls.", ["Os modos são enviados diretamente pelo Bluetooth LE."] = "Modes are sent directly over Bluetooth LE.",
@@ -83,7 +97,12 @@ internal static class AppLanguage
             var element = pending.Pop();
             if (element is TextBlock text) text.Text = Text(text.Text);
             if (element is ContentControl content && content.Content is string value) content.Content = Text(value);
-            if (element is ToggleSwitch toggle && toggle.Header is string toggleHeader) toggle.Header = Text(toggleHeader);
+            if (element is ToggleSwitch toggle)
+            {
+                if (toggle.Header is string toggleHeader) toggle.Header = Text(toggleHeader);
+                if (toggle.OnContent is string onContent) toggle.OnContent = Text(onContent);
+                if (toggle.OffContent is string offContent) toggle.OffContent = Text(offContent);
+            }
             if (element is TextBox box && box.Header is string textHeader) box.Header = Text(textHeader);
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++) pending.Push(VisualTreeHelper.GetChild(element, i));
         }

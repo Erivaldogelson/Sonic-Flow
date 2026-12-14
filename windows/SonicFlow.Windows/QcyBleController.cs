@@ -31,6 +31,9 @@ public sealed record HeadphoneState(
     bool IsGattPaused = false,
     bool AutoReconnectEnabled = true);
 
+public sealed record QcyDiscoveredDevice(string Name, ulong Address, BluetoothAddressType AddressType);
+public sealed record QcySavedDevice(string Name, string DeviceId, string Address, int AddressType);
+
 /// <summary>Windows BLE transport for QCY H3 and its JieLi RCSP control protocol.</summary>
 public sealed class QcyBleController : IDisposable
 {
@@ -45,6 +48,7 @@ public sealed class QcyBleController : IDisposable
     private const string SavedBleDeviceIdKey = "QcyH3BleDeviceId";
     private const string SavedBleAddressKey = "QcyH3BleAddress";
     private const string SavedBleAddressTypeKey = "QcyH3BleAddressType";
+    private const string SavedDevicesKey = "SavedQcyDevices";
     private const string DisplayNameSetting = "QcyH3DisplayName";
     private const string GattPausedSetting = "QcyH3GattPaused";
     private const string AutoReconnectSetting = "QcyH3AutoReconnect";
@@ -73,6 +77,8 @@ public sealed class QcyBleController : IDisposable
     private string _pairedBleSummary = "não consultado";
     private byte _sequence = 1;
     private bool _disposed;
+    private volatile bool _pairingSelectionRequired;
+    private readonly ConcurrentDictionary<ulong, byte> _pairingAddresses = new();
     private bool _userDisconnected;
     private bool _bridgeSeen;
     private bool _bridgeActive;
@@ -89,9 +95,14 @@ public sealed class QcyBleController : IDisposable
     private readonly SemaphoreSlim _bridgeWriteGate = new(1, 1);
 
     public event Action<HeadphoneState>? StateChanged;
+    public event Action<QcyDiscoveredDevice>? PairingDeviceFound;
     public event Func<Task<string?>>? BridgePinRequested;
 
     public HeadphoneState State => _state;
+    public bool HasSavedDevice => GetSavedDevices().Count > 0 ||
+        ApplicationData.Current.LocalSettings.Values[SavedBleDeviceIdKey] is string savedId && !string.IsNullOrWhiteSpace(savedId) ||
+        ApplicationData.Current.LocalSettings.Values[SavedBleAddressKey] is string savedAddress && !string.IsNullOrWhiteSpace(savedAddress);
+    public IReadOnlyList<QcySavedDevice> SavedDevices => GetSavedDevices();
     public string CustomDisplayName => ApplicationData.Current.LocalSettings.Values[DisplayNameSetting] as string ?? string.Empty;
 
     public bool IsGattPaused => ApplicationData.Current.LocalSettings.Values[GattPausedSetting] is bool paused && paused;
@@ -108,6 +119,7 @@ public sealed class QcyBleController : IDisposable
             return;
         }
         if (!AutoReconnectEnabled) return;
+        if (!HasSavedDevice) return;
 
         _ = StartAutoConnectAsync();
     }
@@ -491,6 +503,109 @@ public sealed class QcyBleController : IDisposable
         await ConnectPairedQcyDevicesAsync();
     }
 
+    public void StartPairingScan()
+    {
+        if (_disposed) return;
+        if (_state.IsConnected) DisconnectByUser();
+        _pairingSelectionRequired = true;
+        _userDisconnected = false;
+        _expectedClassicAddress = null;
+        _relaxedClassicAddressMatch = true;
+        _pairingAddresses.Clear();
+        if (_state.IsSearching)
+        {
+            _scanCancellation?.Cancel();
+            StopWatcher();
+            Publish(_state with { IsSearching = false });
+        }
+        _ = ScanAsync();
+    }
+
+    public void CancelPairingScan()
+    {
+        _pairingSelectionRequired = false;
+        _scanCancellation?.Cancel();
+        StopWatcher();
+        if (_state.IsSearching)
+            Publish(_state with { IsSearching = false, Status = "Busca de pareamento cancelada" });
+    }
+
+    public async Task ConnectPairingDeviceAsync(QcyDiscoveredDevice device)
+    {
+        if (_disposed || _state.IsConnected) return;
+        _scanCancellation?.Cancel();
+        StopWatcher();
+        _userDisconnected = false;
+        await ConnectDeviceAsync(device.Address, device.AddressType, device.Name);
+        if (_state.IsConnected)
+        {
+            _pairingSelectionRequired = false;
+        }
+        else
+        {
+            StopWatcher();
+            _scanCancellation?.Cancel();
+            _pairingSelectionRequired = true;
+            Publish(_state with { IsSearching = false });
+        }
+    }
+
+    public void ForgetSavedDevices()
+    {
+        _userDisconnected = true;
+        _pairingSelectionRequired = false;
+        _scanCancellation?.Cancel();
+        StopWatcher();
+        ReleaseConnection();
+        var values = ApplicationData.Current.LocalSettings.Values;
+        values.Remove(SavedBleDeviceIdKey);
+        values.Remove(SavedBleAddressKey);
+        values.Remove(SavedBleAddressTypeKey);
+        values.Remove(SavedDevicesKey);
+        values.Remove(DisplayNameSetting);
+        values.Remove(GattPausedSetting);
+        Publish(new HeadphoneState(Status: "Nenhum fone salvo", AutoReconnectEnabled: AutoReconnectEnabled));
+    }
+
+    private static IReadOnlyList<QcySavedDevice> GetSavedDevices()
+    {
+        var values = ApplicationData.Current.LocalSettings.Values;
+        if (values[SavedDevicesKey] is string json)
+        {
+            try
+            {
+                var saved = JsonSerializer.Deserialize<List<QcySavedDevice>>(json);
+                if (saved is { Count: > 0 }) return saved;
+            }
+            catch { }
+        }
+
+        if (values[SavedBleDeviceIdKey] is string id && !string.IsNullOrWhiteSpace(id))
+        {
+            var address = values[SavedBleAddressKey] as string ?? string.Empty;
+            var type = values[SavedBleAddressTypeKey] is int savedType ? savedType : (int)BluetoothAddressType.Public;
+            return [new QcySavedDevice("QCY H3", id, address, type)];
+        }
+        return [];
+    }
+
+    private static void StoreSavedDevice(BluetoothLEDevice device, string advertisedName)
+    {
+        var values = ApplicationData.Current.LocalSettings.Values;
+        var id = device.DeviceId;
+        var address = device.BluetoothAddress.ToString("X12");
+        var type = (int)device.BluetoothAddressType;
+        var name = string.IsNullOrWhiteSpace(device.Name) ? advertisedName : device.Name;
+        var saved = GetSavedDevices().Where(item =>
+            !string.Equals(item.DeviceId, id, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(item.Address, address, StringComparison.OrdinalIgnoreCase)).ToList();
+        saved.Add(new QcySavedDevice(name, id, address, type));
+        values[SavedDevicesKey] = JsonSerializer.Serialize(saved);
+        values[SavedBleDeviceIdKey] = id;
+        values[SavedBleAddressKey] = address;
+        values[SavedBleAddressTypeKey] = type;
+    }
+
     private async Task ConnectPairedQcyDevicesAsync()
     {
         try
@@ -518,6 +633,13 @@ public sealed class QcyBleController : IDisposable
                     if (device is null)
                     {
                         _lastConnectionError = $"o Windows não abriu o dispositivo BLE pareado {info.Name}";
+                        continue;
+                    }
+                    if (_pairingSelectionRequired)
+                    {
+                        RaisePairingDeviceFound(device.BluetoothAddress, device.BluetoothAddressType,
+                            string.IsNullOrWhiteSpace(info.Name) ? "QCY H3" : info.Name);
+                        device.Dispose();
                         continue;
                     }
                     await ConnectDeviceAsync(device.BluetoothAddress, device.BluetoothAddressType, info.Name, device);
@@ -553,7 +675,19 @@ public sealed class QcyBleController : IDisposable
         var addressType = ApiInformation.IsPropertyPresent("Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementReceivedEventArgs", "BluetoothAddressType")
             ? args.BluetoothAddressType
             : BluetoothAddressType.Public;
-        _ = ConnectDeviceAsync(args.BluetoothAddress, addressType, string.IsNullOrWhiteSpace(name) ? "QCY H3" : name);
+        var deviceName = string.IsNullOrWhiteSpace(name) ? "QCY H3" : name;
+        if (_pairingSelectionRequired)
+        {
+            RaisePairingDeviceFound(args.BluetoothAddress, addressType, deviceName);
+            return;
+        }
+        _ = ConnectDeviceAsync(args.BluetoothAddress, addressType, deviceName);
+    }
+
+    private void RaisePairingDeviceFound(ulong address, BluetoothAddressType addressType, string name)
+    {
+        if (_pairingAddresses.TryAdd(address, 0))
+            PairingDeviceFound?.Invoke(new QcyDiscoveredDevice(name, address, addressType));
     }
 
     private static (int VendorId, string[] Addresses)? TryReadQcyAdvertisement(BluetoothLEAdvertisement advertisement)
@@ -612,6 +746,8 @@ public sealed class QcyBleController : IDisposable
                     ? $"nenhum canal QCY aceito (BLE vistos: {seen}; anúncios QCY: {qcy}; nomes QCY: {names}; endereço divergente: {rejected}; fabricantes: {manufacturerData}; BLE pareados: {_pairedBleSummary})"
                     : $"{_lastConnectionError} (BLE vistos: {seen}; anúncios QCY: {qcy}; nomes QCY: {names}; endereço divergente: {rejected}; fabricantes: {manufacturerData}; BLE pareados: {_pairedBleSummary})";
                 Publish(_state with { IsSearching = false, Status = $"Não conectou ao canal BLE do QCY H3: {detail}." });
+                if (_pairingSelectionRequired)
+                    return;
                 if (rejected > 0)
                     _relaxedClassicAddressMatch = true;
                 if (_classicBluetoothAddress is ulong classicAddress)
@@ -762,10 +898,7 @@ public sealed class QcyBleController : IDisposable
             _userDisconnected = false;
             _service = service;
             _writeCharacteristic = writeResult.Characteristics[0];
-            var settings = ApplicationData.Current.LocalSettings.Values;
-            settings[SavedBleDeviceIdKey] = device.DeviceId;
-            settings[SavedBleAddressKey] = device.BluetoothAddress.ToString("X12");
-            settings[SavedBleAddressTypeKey] = (int)device.BluetoothAddressType;
+            StoreSavedDevice(device, advertisedName);
             _device.ConnectionStatusChanged += OnConnectionStatusChanged;
 
             if (notifyResult.Status == GattCommunicationStatus.Success && notifyResult.Characteristics.Count > 0)
@@ -954,7 +1087,10 @@ public sealed class QcyBleController : IDisposable
         var key = (byte)((eventId >> 8) & 0xFF);
         var gesture = (byte)(eventId & 0xFF);
         var jieliAction = (byte)(action == 0 ? 0x7F : action);
-        await SendRcspAsync(0xC0, [2, key, gesture, jieliAction]);
+        // JieLi SetADV attributes use an LTV record: length, attribute type, then value.
+        // Attribute 2 is the button mapping (key, gesture, action); length 4 counts
+        // its type byte plus the three value bytes. This matches the Android transport.
+        await SendRcspAsync(0xC0, [4, 2, key, gesture, jieliAction]);
         await Task.Delay(400);
         await RequestButtonMappingsAsync();
     }

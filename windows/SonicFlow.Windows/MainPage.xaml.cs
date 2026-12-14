@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 
@@ -8,16 +9,35 @@ namespace SonicFlow_Windows;
 
 public sealed partial class MainPage : Page
 {
+    private enum MainScreen { Dashboard, Buttons, Pairing }
+
     private readonly QcyBleController _controller = new();
     private HeadphoneState _state = new();
     private DispatcherQueueTimer? _strengthDebounce;
     private bool _updatingControls;
     private bool _showButtonsScreen;
+    private bool _showPairingScreen;
+    private bool _showSettingsScreen;
+    private MainScreen _settingsReturnScreen = MainScreen.Dashboard;
+    private bool _initialConnectionRoutingDone;
+    private double _trackpadHorizontalDelta;
+    private bool _trackpadBackTriggered;
+    private readonly DispatcherQueueTimer _trackpadGestureResetTimer;
     private int _selectedPhysicalButton = 7;
 
     public MainPage()
     {
         InitializeComponent();
+        _trackpadGestureResetTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _trackpadGestureResetTimer.Interval = TimeSpan.FromMilliseconds(260);
+        _trackpadGestureResetTimer.IsRepeating = false;
+        _trackpadGestureResetTimer.Tick += (_, _) =>
+        {
+            _trackpadHorizontalDelta = 0;
+            _trackpadBackTriggered = false;
+        };
+        ShellNavigationView.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler(ShellNavigationView_PointerWheelChanged), true);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         ActualThemeChanged += OnActualThemeChanged;
@@ -35,15 +55,27 @@ public sealed partial class MainPage : Page
         app.AttachController(_controller, ActualTheme == ElementTheme.Dark, DispatcherQueue);
         app.FindSoundStateChanged -= OnFindSoundStateChanged;
         app.FindSoundStateChanged += OnFindSoundStateChanged;
+        _controller.PairingDeviceFound -= OnPairingDeviceFound;
+        _controller.PairingDeviceFound += OnPairingDeviceFound;
         FindSoundButton.Content = AppLanguage.Text(app.IsFindSoundPlaying ? "Parar som" : "Tocar som");
-        _controller.StartAutoConnect();
+        FindSoundTrackingStatus.Visibility = app.IsFindSoundPlaying ? Visibility.Visible : Visibility.Collapsed;
+        if (!_initialConnectionRoutingDone)
+        {
+            _initialConnectionRoutingDone = true;
+            if (_controller.HasSavedDevice)
+                _controller.StartAutoConnect();
+            else
+                ShowPairingScreen(startSearch: true);
+        }
     }
 
     private void ApplyWindowMode(bool expanded)
     {
-        DashboardContent.Visibility = _showButtonsScreen ? Visibility.Collapsed : Visibility.Visible;
+        DashboardContent.Visibility = _showButtonsScreen || _showPairingScreen || _showSettingsScreen ? Visibility.Collapsed : Visibility.Visible;
         HomeContent.Visibility = Visibility.Collapsed;
         ButtonsContent.Visibility = _showButtonsScreen ? Visibility.Visible : Visibility.Collapsed;
+        PairingContent.Visibility = _showPairingScreen ? Visibility.Visible : Visibility.Collapsed;
+        SettingsContent.Visibility = _showSettingsScreen ? Visibility.Visible : Visibility.Collapsed;
         PageSubtitle.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
         AncOptionsPanel.Visibility = Visibility.Visible;
         AncHintText.Visibility = Visibility.Visible;
@@ -63,7 +95,10 @@ public sealed partial class MainPage : Page
     private void OpenButtons_Click(object sender, RoutedEventArgs e)
     {
         _showButtonsScreen = true;
+        _showSettingsScreen = false;
         HomeContent.Visibility = Visibility.Collapsed;
+        SettingsContent.Visibility = Visibility.Collapsed;
+        DashboardContent.Visibility = Visibility.Collapsed;
         ButtonsContent.Visibility = Visibility.Visible;
         SelectPhysicalButton(7);
     }
@@ -72,7 +107,7 @@ public sealed partial class MainPage : Page
     {
         _showButtonsScreen = false;
         ButtonsContent.Visibility = Visibility.Collapsed;
-        HomeContent.Visibility = Visibility.Visible;
+        DashboardContent.Visibility = Visibility.Visible;
     }
 
     private void SelectMultiFunction_Click(object sender, RoutedEventArgs e) => SelectPhysicalButton(7);
@@ -194,89 +229,125 @@ public sealed partial class MainPage : Page
         1 => "\uE768", 7 => "\uE7FC", 4 => "\uE945", 0 => "\uE711", _ => "\uE8A5"
     };
 
-    private async void ShellNavigationView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    private void ShellNavigationView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
         if (!args.IsSettingsInvoked)
             return;
 
-        var expandedToggle = new ToggleSwitch
+        // Keep the visible destination as navigation state. A newly selected headset
+        // can be shown on the dashboard before its BLE details finish saving, so
+        // HasSavedDevice is not a reliable way to decide where Settings should return.
+        _settingsReturnScreen = _showPairingScreen
+            ? MainScreen.Pairing
+            : _showButtonsScreen
+                ? MainScreen.Buttons
+                : MainScreen.Dashboard;
+        _showSettingsScreen = true;
+        _showPairingScreen = false;
+        _showButtonsScreen = false;
+        HomeContent.Visibility = ButtonsContent.Visibility = PairingContent.Visibility = DashboardContent.Visibility = Visibility.Collapsed;
+        SettingsContent.Visibility = Visibility.Visible;
+        SettingsNameBox.Text = _controller.CustomDisplayName;
+        SettingsNameBox.PlaceholderText = _state.DeviceName;
+        SettingsLanguagePicker.SelectedIndex = AppLanguage.Current == "en" ? 1 : 0;
+        SettingsExpandedToggle.IsOn = ((App)Application.Current).IsExpandedWindow;
+        SettingsReconnectToggle.IsOn = _controller.AutoReconnectEnabled;
+        SettingsForgetDeviceButton.IsEnabled = _controller.HasSavedDevice;
+        SettingsReleaseButton.Content = AppLanguage.Text(_controller.IsGattPaused ? "Conectar aqui" : "Liberar fone");
+        AppLanguage.Apply(SettingsContent);
+    }
+
+    private void SettingsBack_Click(object sender, RoutedEventArgs e) => LeaveSettings();
+
+    private void LeaveSettings()
+    {
+        _showSettingsScreen = false;
+        SettingsContent.Visibility = Visibility.Collapsed;
+        var returnToPairing = _settingsReturnScreen == MainScreen.Pairing && !_controller.State.IsConnected;
+        _showPairingScreen = returnToPairing;
+        _showButtonsScreen = _settingsReturnScreen == MainScreen.Buttons;
+        PairingContent.Visibility = _showPairingScreen ? Visibility.Visible : Visibility.Collapsed;
+        ButtonsContent.Visibility = _showButtonsScreen ? Visibility.Visible : Visibility.Collapsed;
+        DashboardContent.Visibility = !_showPairingScreen && !_showButtonsScreen ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_showPairingScreen && PairingDevicesList.Children.Count == 0 && !_controller.State.IsConnected)
+            ShowPairingScreen(startSearch: false);
+    }
+
+    private void SettingsAddDevice_Click(object sender, RoutedEventArgs e) => ShowPairingScreen(startSearch: true);
+
+    private async void SettingsForgetDevice_Click(object sender, RoutedEventArgs e)
+    {
+        var confirmation = new ContentDialog
         {
-            Header = AppLanguage.Text("Abrir em janela completa"),
-            OnContent = AppLanguage.Text("Completa"),
-            OffContent = AppLanguage.Text("Compacta"),
-            IsOn = ((App)Application.Current).IsExpandedWindow
-        };
-        var reconnectToggle = new ToggleSwitch
-        {
-            Header = AppLanguage.Text("Reconectar automaticamente"),
-            OnContent = AppLanguage.Text("Ativado"),
-            OffContent = AppLanguage.Text("Desativado"),
-            IsOn = _controller.AutoReconnectEnabled
-        };
-        var languagePicker = new ComboBox
-        {
-            Header = AppLanguage.Text("Idioma do app"),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            SelectedIndex = AppLanguage.Current == "en" ? 1 : 0
-        };
-        languagePicker.Items.Add(new ComboBoxItem { Content = "Português (Brasil)", Tag = "pt-BR" });
-        languagePicker.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
-        var releaseButton = new Button
-        {
-            Content = AppLanguage.Text(_controller.IsGattPaused ? "Conectar aqui" : "Liberar fone"),
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        releaseButton.Click += (_, _) =>
-        {
-            if (_controller.IsGattPaused) _controller.ResumeGattHere();
-            else _controller.ReleaseGattHere();
-        };
-        var nameBox = new TextBox
-        {
-            Text = _controller.CustomDisplayName,
-            PlaceholderText = _state.DeviceName,
-            Header = AppLanguage.Text("Nome dos fones"),
-            MaxLength = 40
-        };
-        var dialog = new ContentDialog
-        {
-            Title = AppLanguage.Text("Configurações"),
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    nameBox,
-                    languagePicker,
-                    expandedToggle,
-                    reconnectToggle,
-                    releaseButton,
-                    new TextBlock
-                    {
-                        Text = AppLanguage.Text("A janela compacta mantém todos os controles em uma coluna rolável. A janela completa organiza os cartões em duas colunas."),
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            },
-            PrimaryButtonText = AppLanguage.Text("Aplicar"),
+            Title = AppLanguage.Text("Apagar fone salvo"),
+            Content = AppLanguage.Text("Isso remove do SonicFlow as informações de todos os fones QCY salvos. O pareamento do Windows não será removido."),
+            PrimaryButtonText = AppLanguage.Text("Apagar"),
             CloseButtonText = AppLanguage.Text("Cancelar"),
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
+        if (await confirmation.ShowAsync() == ContentDialogResult.Primary)
+        {
+            _controller.ForgetSavedDevices();
+            ShowPairingScreen(startSearch: true);
+        }
+    }
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-            return;
+    private void SettingsRelease_Click(object sender, RoutedEventArgs e)
+    {
+        if (_controller.IsGattPaused) _controller.ResumeGattHere();
+        else if (_state.IsConnected) _controller.ReleaseGattHere();
+        else _ = _controller.ScanAsync();
+        SettingsReleaseButton.Content = AppLanguage.Text(_controller.IsGattPaused ? "Conectar aqui" : "Liberar fone");
+    }
 
+    private void SettingsApply_Click(object sender, RoutedEventArgs e)
+    {
         var app = (App)Application.Current;
-        if (languagePicker.SelectedItem is ComboBoxItem selectedLanguage && selectedLanguage.Tag is string languageTag)
+        if (SettingsLanguagePicker.SelectedItem is ComboBoxItem selectedLanguage && selectedLanguage.Tag is string languageTag)
             AppLanguage.Set(languageTag);
-        _controller.SetCustomDisplayName(nameBox.Text);
-        _controller.SetAutoReconnectEnabled(reconnectToggle.IsOn);
-        app.ApplyWindowMode(expandedToggle.IsOn, XamlRoot.RasterizationScale);
-        ApplyWindowMode(expandedToggle.IsOn);
+        _controller.SetCustomDisplayName(SettingsNameBox.Text);
+        _controller.SetAutoReconnectEnabled(SettingsReconnectToggle.IsOn);
+        app.ApplyWindowMode(SettingsExpandedToggle.IsOn, XamlRoot.RasterizationScale);
+        ApplyWindowMode(SettingsExpandedToggle.IsOn);
         AppLanguage.Apply(this);
         UpdateUi(_state);
         app.RefreshTrayLanguage();
+        LeaveSettings();
+    }
+
+    private void ShellNavigationView_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_showButtonsScreen && !_showSettingsScreen && !_showPairingScreen)
+            return;
+
+        var properties = e.GetCurrentPoint(ShellNavigationView).Properties;
+        if (!properties.IsHorizontalMouseWheel || properties.MouseWheelDelta == 0)
+            return;
+
+        _trackpadGestureResetTimer.Stop();
+        _trackpadGestureResetTimer.Start();
+        if (_trackpadBackTriggered)
+            return;
+
+        _trackpadHorizontalDelta += Math.Abs(properties.MouseWheelDelta);
+        if (_trackpadHorizontalDelta < 80)
+            return;
+
+        _trackpadBackTriggered = true;
+        e.Handled = true;
+        NavigateBack();
+    }
+
+    private void NavigateBack()
+    {
+        if (_showSettingsScreen)
+            LeaveSettings();
+        else if (_showButtonsScreen)
+            BackToHome_Click(this, new RoutedEventArgs());
+        else if (_showPairingScreen && _controller.HasSavedDevice)
+            PairingBack_Click(this, new RoutedEventArgs());
     }
 
     private void DashboardGrid_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -373,6 +444,7 @@ public sealed partial class MainPage : Page
         _strengthDebounce?.Stop();
         ActualThemeChanged -= OnActualThemeChanged;
         ((App)Application.Current).FindSoundStateChanged -= OnFindSoundStateChanged;
+        _controller.PairingDeviceFound -= OnPairingDeviceFound;
         ((App)Application.Current).DetachController(_controller);
         _controller.StateChanged -= OnStateChanged;
         _controller.Dispose();
@@ -383,13 +455,138 @@ public sealed partial class MainPage : Page
 
     private void OnStateChanged(HeadphoneState state)
     {
-        DispatcherQueue.TryEnqueue(() => UpdateUi(state));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _state = state;
+            if (_showPairingScreen)
+            {
+                if (state.IsConnected)
+                {
+                    _showPairingScreen = false;
+                    PairingContent.Visibility = Visibility.Collapsed;
+                    DashboardContent.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    PairingAnimation.IsFound = state.Status.StartsWith("Conectando", StringComparison.OrdinalIgnoreCase);
+                    PairingRetryButton.IsEnabled = !state.IsSearching;
+                    if (PairingDevicesList.Children.Count == 0)
+                        PairingEmptyText.Text = AppLanguage.Text(state.IsSearching
+                            ? state.Status.StartsWith("Conectando", StringComparison.OrdinalIgnoreCase)
+                                ? "Conectando ao fone…"
+                                : "Procurando fones QCY por Bluetooth LE…"
+                            : state.Status.StartsWith("Não conectou", StringComparison.OrdinalIgnoreCase) || state.Status.StartsWith("Não foi possível", StringComparison.OrdinalIgnoreCase)
+                                ? "Não foi possível conectar. Tente selecionar o fone novamente."
+                                : "Nenhum fone QCY encontrado. Verifique o modo de pareamento e tente novamente.");
+                }
+            }
+            UpdateUi(state);
+        });
     }
+
+    private void OnPairingDeviceFound(QcyDiscoveredDevice device) => DispatcherQueue.TryEnqueue(() => AddPairingDevice(device));
+
+    private void AddPairingDevice(QcyDiscoveredDevice device)
+    {
+        if (PairingDevicesList.Children.OfType<Button>().Any(button => button.Tag is QcyDiscoveredDevice existing && existing.Address == device.Address))
+            return;
+
+        PairingEmptyText.Text = AppLanguage.Text("Selecione o fone QCY que deseja conectar.");
+        var button = new Button
+        {
+            Tag = device,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(14, 10, 14, 10),
+            Background = Application.Current.Resources["ControlFillColorSecondaryBrush"] as Brush,
+            BorderBrush = Application.Current.Resources["CardStrokeColorDefaultBrush"] as Brush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14)
+        };
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(new FontIcon { Glyph = "\uE7F6", FontSize = 20, VerticalAlignment = VerticalAlignment.Center });
+        var detail = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        detail.Children.Add(new TextBlock { Text = device.Name, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        detail.Children.Add(new TextBlock { Text = AppLanguage.Text("Toque para emparelhar"), FontSize = 12, Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush });
+        Grid.SetColumn(detail, 1);
+        row.Children.Add(detail);
+        var arrow = new FontIcon { Glyph = "\uE0E3", FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(arrow, 2);
+        row.Children.Add(arrow);
+        button.Content = row;
+        button.Click += PairingDevice_Click;
+        PairingDevicesList.Children.Add(button);
+    }
+
+    private void ShowPairingScreen(bool startSearch)
+    {
+        _showPairingScreen = true;
+        _showSettingsScreen = false;
+        _showButtonsScreen = false;
+        HomeContent.Visibility = ButtonsContent.Visibility = DashboardContent.Visibility = Visibility.Collapsed;
+        PairingContent.Visibility = Visibility.Visible;
+        PairingBackButton.Visibility = _controller.HasSavedDevice ? Visibility.Visible : Visibility.Collapsed;
+        PairingManageSavedButton.Visibility = _controller.HasSavedDevice ? Visibility.Visible : Visibility.Collapsed;
+        PairingTitle.Text = AppLanguage.Text(_controller.HasSavedDevice ? "Adicionar headphone e buds" : "Emparelhar QCY H3");
+        PairingDescription.Text = AppLanguage.Text("Ligue o fone e deixe-o em modo de pareamento. Depois, selecione-o na lista.");
+        PairingAnimation.IsFound = false;
+        PairingAnimation.DeviceName = "QCY H3";
+        if (startSearch)
+            BeginPairingSearch();
+    }
+
+    private void BeginPairingSearch()
+    {
+        PairingDevicesList.Children.Clear();
+        PairingEmptyText.Text = AppLanguage.Text("Procurando fones QCY por Bluetooth LE…");
+        PairingRetryButton.IsEnabled = false;
+        PairingAnimation.IsFound = false;
+        _controller.StartPairingScan();
+    }
+
+    private async void PairingDevice_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: QcyDiscoveredDevice device }) return;
+        PairingAnimation.DeviceName = device.Name;
+        PairingAnimation.IsFound = true;
+        PairingEmptyText.Text = AppLanguage.Text("Conectando ao fone…");
+        PairingRetryButton.IsEnabled = false;
+        foreach (var item in PairingDevicesList.Children.OfType<Button>()) item.IsEnabled = false;
+
+        // Move into the controls as soon as the user chooses a discovered headset.
+        // GATT setup continues asynchronously and its connection state is shown there.
+        _showPairingScreen = false;
+        PairingContent.Visibility = Visibility.Collapsed;
+        DashboardContent.Visibility = Visibility.Visible;
+        await _controller.ConnectPairingDeviceAsync(device);
+        if (!_controller.State.IsConnected)
+        {
+            PairingAnimation.IsFound = false;
+            UpdateUi(_controller.State);
+        }
+    }
+
+    private void PairingRetry_Click(object sender, RoutedEventArgs e) => BeginPairingSearch();
+
+    private void PairingBack_Click(object sender, RoutedEventArgs e)
+    {
+        _controller.CancelPairingScan();
+        _showPairingScreen = false;
+        PairingContent.Visibility = Visibility.Collapsed;
+        DashboardContent.Visibility = Visibility.Visible;
+        _controller.StartAutoConnect();
+    }
+
+    private void PairingManageSaved_Click(object sender, RoutedEventArgs e) => PairingBack_Click(sender, e);
 
     private void OnFindSoundStateChanged(bool isPlaying) => DispatcherQueue.TryEnqueue(() =>
     {
         FindSoundButton.Content = AppLanguage.Text(isPlaying ? "Parar som" : "Tocar som");
         FindSoundButton.IsEnabled = isPlaying || _state.IsConnected;
+        FindSoundTrackingStatus.Visibility = isPlaying ? Visibility.Visible : Visibility.Collapsed;
     });
 
     private void UpdateUi(HeadphoneState state)
@@ -398,6 +595,8 @@ public sealed partial class MainPage : Page
         _updatingControls = true;
         try
         {
+            SettingsForgetDeviceButton.IsEnabled = _controller.HasSavedDevice;
+            SettingsReleaseButton.Content = AppLanguage.Text(state.IsGattPaused ? "Conectar aqui" : "Liberar fone");
             DeviceNameText.Text = state.DeviceName;
             DeviceStatusText.Text = AppLanguage.Text(state.Status);
             ConnectionPillText.Text = AppLanguage.Text(state.IsGattPaused ? "Pausado" : state.IsConnected ? "Conectado" : state.IsSearching ? "Procurando" : "Desconectado");
@@ -415,6 +614,7 @@ public sealed partial class MainPage : Page
             BatteryGlyphFill.Background = BatteryLevelBrush(batteryLevel);
             FindSoundButton.IsEnabled = state.IsConnected || ((App)Application.Current).IsFindSoundPlaying;
             FindSoundButton.Content = AppLanguage.Text(((App)Application.Current).IsFindSoundPlaying ? "Parar som" : "Tocar som");
+            FindSoundTrackingStatus.Visibility = ((App)Application.Current).IsFindSoundPlaying ? Visibility.Visible : Visibility.Collapsed;
             BatteryChargingText.Text = AppLanguage.Text(state.IsCharging
                 ? "O fone está carregando."
                 : state.Battery is not null
@@ -493,11 +693,22 @@ public sealed partial class MainPage : Page
         FindSoundButton.IsEnabled = false;
         try
         {
-            if (!await app.StartFindSoundAsync())
+            var result = await app.StartFindSoundAsync();
+            if (result != FindSoundStartResult.Started)
                 await new ContentDialog
                 {
-                    Title = AppLanguage.Text("Áudio em reprodução"),
-                    Content = AppLanguage.Text("Pause o áudio antes de tocar o som para localizar o fone."),
+                    Title = AppLanguage.Text(result switch
+                    {
+                        FindSoundStartResult.AudioPlaying => "Áudio em reprodução",
+                        FindSoundStartResult.HeadphoneOutputUnavailable => "Saída do fone indisponível",
+                        _ => "Erro ao localizar fone"
+                    }),
+                    Content = AppLanguage.Text(result switch
+                    {
+                        FindSoundStartResult.AudioPlaying => "Pause o áudio antes de tocar o som para localizar o fone.",
+                        FindSoundStartResult.HeadphoneOutputUnavailable => "Conecte o fone QCY como saída de áudio do Windows para tocar o som com segurança.",
+                        _ => "Não foi possível iniciar o som no fone. Verifique a conexão de áudio e tente novamente."
+                    }),
                     CloseButtonText = AppLanguage.Text("Fechar"),
                     XamlRoot = XamlRoot
                 }.ShowAsync();

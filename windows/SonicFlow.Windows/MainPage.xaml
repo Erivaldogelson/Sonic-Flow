@@ -276,6 +276,10 @@
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock FontSize="16" FontWeight="SemiBold" Text="Localizar fone" />
                                     <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Toque um som para encontrar o QCY H3." TextWrapping="Wrap" />
+                                    <StackPanel x:Name="FindSoundTrackingStatus" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                                        <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}" VerticalAlignment="Center" />
+                                        <TextBlock FontSize="12" FontWeight="SemiBold" Text="Rastreando o fone" />
+                                    </StackPanel>
                                 </StackPanel>
                             <Button x:Name="FindSoundButton" Grid.Column="2" MinWidth="110" Content="Tocar som" Click="FindSound_Click" Style="{StaticResource AccentButtonStyle}" />
                             </Grid>
@@ -318,6 +322,79 @@
                 </StackPanel>
                 </Grid>
             </ScrollViewer>
+            <Grid x:Name="PairingContent" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel MaxWidth="660" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="16" Padding="12,4,12,28">
+                        <Button x:Name="PairingBackButton" HorizontalAlignment="Left" Click="PairingBack_Click"
+                                Background="{ThemeResource ControlFillColorSecondaryBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1" CornerRadius="16" Padding="14,8" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72B;" /><TextBlock Text="Voltar" /></StackPanel>
+                        </Button>
+                        <local:ScanningView x:Name="PairingAnimation" Height="288" HorizontalAlignment="Stretch" />
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="PairingTitle" FontSize="26" FontWeight="SemiBold" Text="Emparelhar QCY H3" TextAlignment="Center" TextWrapping="Wrap" />
+                            <TextBlock x:Name="PairingDescription" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Ligue o fone e deixe-o em modo de pareamento. Depois, selecione-o na lista."
+                                       TextAlignment="Center" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border Padding="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="20">
+                            <StackPanel Spacing="10">
+                                <TextBlock x:Name="PairingDevicesTitle" FontSize="17" FontWeight="SemiBold" Text="Fones QCY encontrados" />
+                                <TextBlock x:Name="PairingEmptyText" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Text="Procurando fones QCY por Bluetooth LE…" TextWrapping="Wrap" />
+                                <StackPanel x:Name="PairingDevicesList" Spacing="8" />
+                            </StackPanel>
+                        </Border>
+                        <Button x:Name="PairingRetryButton" HorizontalAlignment="Stretch" Content="Buscar novamente"
+                                Click="PairingRetry_Click" Style="{StaticResource AccentButtonStyle}" />
+                        <Button x:Name="PairingManageSavedButton" HorizontalAlignment="Stretch" Content="Fones salvos"
+                                Click="PairingManageSaved_Click" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="16" Visibility="Collapsed" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+            <Grid x:Name="SettingsContent" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel MaxWidth="760" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="16" Padding="12,4,12,28">
+                        <Button HorizontalAlignment="Left" Click="SettingsBack_Click"
+                                Background="{ThemeResource ControlFillColorSecondaryBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1" CornerRadius="16" Padding="14,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72B;" /><TextBlock Text="Voltar" /></StackPanel>
+                        </Button>
+                        <TextBlock FontSize="28" FontWeight="SemiBold" Text="Configurações" />
+                        <Border Padding="20" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="24">
+                            <StackPanel Spacing="14">
+                                <TextBlock FontSize="18" FontWeight="SemiBold" Text="Nome dos fones" />
+                                <TextBox x:Name="SettingsNameBox" Header="Nome dos fones" MaxLength="40" />
+                                <Button x:Name="SettingsAddDeviceButton" Content="Adicionar headphone e buds"
+                                        HorizontalAlignment="Stretch" Click="SettingsAddDevice_Click" />
+                                <Button x:Name="SettingsForgetDeviceButton" Content="Apagar fone salvo"
+                                        HorizontalAlignment="Stretch" Click="SettingsForgetDevice_Click" />
+                            </StackPanel>
+                        </Border>
+                        <Border Padding="20" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="24">
+                            <StackPanel Spacing="14">
+                                <TextBlock FontSize="18" FontWeight="SemiBold" Text="Preferências" />
+                                <ComboBox x:Name="SettingsLanguagePicker" Header="Idioma do app" HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="Português (Brasil)" Tag="pt-BR" />
+                                    <ComboBoxItem Content="English" Tag="en" />
+                                </ComboBox>
+                                <ToggleSwitch x:Name="SettingsExpandedToggle" Header="Abrir em janela completa" OnContent="Completa" OffContent="Compacta" />
+                                <ToggleSwitch x:Name="SettingsReconnectToggle" Header="Reconectar automaticamente" OnContent="Ativado" OffContent="Desativado" />
+                                <Button x:Name="SettingsReleaseButton" HorizontalAlignment="Stretch" Click="SettingsRelease_Click" />
+                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Text="A janela compacta mantém os controles em uma coluna rolável. A janela completa organiza os cartões em duas colunas."
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <Button Content="Aplicar" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"
+                                Click="SettingsApply_Click" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
         </Grid>
     </NavigationView>
 </Page>

@@ -87,6 +87,15 @@ public sealed partial class TrayFlyoutWindow : Window
             GameModeToggle.IsOn = state.GameMode == true;
             FindSoundButtonText.Text = AppLanguage.Text(App.CurrentInstance?.IsFindSoundPlaying == true ? "Parar som" : "Tocar som");
             FindSoundButton.IsEnabled = state.IsConnected || App.CurrentInstance?.IsFindSoundPlaying == true;
+            if (App.CurrentInstance?.IsFindSoundPlaying == true)
+            {
+                FindSoundHintText.Text = AppLanguage.Text("Rastreando o fone…");
+                FindSoundHintText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                FindSoundHintText.Visibility = Visibility.Collapsed;
+            }
             AncStrengthSlider.Value = Math.Clamp(state.AncStrength, 0, 2);
             AncStrengthText.Text = $"{Math.Clamp(state.AncStrength, 0, 2) + 1}/3";
             var connected = state.IsConnected;
@@ -175,15 +184,27 @@ public sealed partial class TrayFlyoutWindow : Window
         if (app.IsFindSoundPlaying)
         {
             app.StopFindSound();
+            FindSoundHintText.Visibility = Visibility.Collapsed;
             return;
         }
 
         FindSoundButton.IsEnabled = false;
         try
         {
-            if (!await app.StartFindSoundAsync())
+            var result = await app.StartFindSoundAsync();
+            if (result == FindSoundStartResult.Started)
             {
-                FindSoundHintText.Text = AppLanguage.Text("Pause o áudio antes de tocar o som para localizar o fone.");
+                FindSoundHintText.Text = AppLanguage.Text("Rastreando o fone…");
+                FindSoundHintText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                FindSoundHintText.Text = AppLanguage.Text(result switch
+                {
+                    FindSoundStartResult.AudioPlaying => "Pause o áudio antes de tocar o som para localizar o fone.",
+                    FindSoundStartResult.HeadphoneOutputUnavailable => "Conecte o fone QCY como saída de áudio do Windows para tocar o som com segurança.",
+                    _ => "Não foi possível iniciar o som no fone. Verifique a conexão de áudio e tente novamente."
+                });
                 FindSoundHintText.Visibility = Visibility.Visible;
             }
         }
